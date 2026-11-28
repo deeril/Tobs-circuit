@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, Maximize2, X } from 'lucide-react';
 import DispatchCallControls from './DispatchCallControls.jsx';
 import { createRealtimeSocket } from './realtime-socket.js';
 
@@ -11,12 +12,27 @@ export default function DeliveryChatPanel({
   conversationTitle = 'Delivery chat'
 }) {
   const [open, setOpen] = useState(autoOpen);
+  const [expanded, setExpanded] = useState(false);
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const listRef = useRef(null);
   const pendingMessageRef = useRef(null);
+
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const handleKeyDown = event => {
+      if (event.key === 'Escape') setExpanded(false);
+    };
+    document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [expanded]);
 
   useEffect(() => {
     pendingMessageRef.current = null;
@@ -99,26 +115,81 @@ export default function DeliveryChatPanel({
   ).length;
 
   return (
-    <section className={fullPage ? 'delivery-chat-panel-full-page' : 'rounded-2xl border border-slate-200 bg-white p-3 shadow-sm'}>
-      {fullPage ? (
-        <div className="flex shrink-0 items-center justify-between gap-2">
-          <span className="text-xs font-extrabold text-slate-900">{conversationTitle}</span>
-          <span className="rounded-full bg-violet-100 px-2 py-1 text-[9px] font-bold text-violet-800">
+    <section
+      className={expanded
+        ? 'delivery-chat-expanded'
+        : fullPage
+          ? 'delivery-chat-panel-full-page'
+          : 'delivery-chat-panel'}
+      role={expanded ? 'dialog' : undefined}
+      aria-modal={expanded ? 'true' : undefined}
+      aria-label={expanded ? conversationTitle : undefined}
+    >
+      {expanded ? (
+        <header className="delivery-chat-expanded-header">
+          <button type="button" onClick={() => setExpanded(false)} aria-label="Back to conversation">
+            <ChevronLeft size={22} />
+          </button>
+          <div>
+            <span>Delivery conversation</span>
+            <strong>{conversationTitle}</strong>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setExpanded(false);
+              setOpen(false);
+            }}
+            aria-label="Close chat"
+          >
+            <X size={20} />
+          </button>
+        </header>
+      ) : fullPage ? (
+        <div className="delivery-chat-panel-header">
+          <span className="delivery-chat-panel-title">{conversationTitle}</span>
+          <span className="delivery-chat-private-badge">
             {unreadCount ? `${unreadCount} unread` : 'Private chat'}
           </span>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(true);
+              setExpanded(true);
+            }}
+            className="delivery-chat-expand-button"
+            aria-label="Expand chat"
+            title="Expand chat"
+          >
+            <Maximize2 size={16} />
+          </button>
         </div>
       ) : (
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(previous => !previous)}
-          className="flex w-full items-center justify-between gap-2 text-left"
-        >
-          <span className="text-xs font-extrabold text-slate-900">{conversationTitle}</span>
-          <span className="rounded-full bg-violet-100 px-2 py-1 text-[9px] font-bold text-violet-800">
-            {unreadCount ? `${unreadCount} unread` : open ? 'Close' : 'Open'}
-          </span>
-        </button>
+        <div className="delivery-chat-panel-header">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen(previous => !previous)}
+            className="delivery-chat-toggle"
+          >
+            <span className="delivery-chat-panel-title">{conversationTitle}</span>
+            <span className="delivery-chat-private-badge">
+              {unreadCount ? `${unreadCount} unread` : open ? 'Close' : 'Open'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(true);
+              setExpanded(true);
+            }}
+            className="delivery-chat-expand-button"
+            aria-label="Expand chat"
+            title="Expand chat"
+          >
+            <Maximize2 size={16} />
+          </button>
+        </div>
       )}
       {open && (
         <>
@@ -131,7 +202,11 @@ export default function DeliveryChatPanel({
             ref={listRef}
             aria-live="polite"
             className={`mt-3 space-y-2 overflow-y-auto rounded-xl bg-slate-50 p-2 ${
-              fullPage ? 'delivery-chat-messages-full-page' : 'max-h-56'
+              expanded
+                ? 'delivery-chat-messages-expanded'
+                : fullPage
+                  ? 'delivery-chat-messages-full-page'
+                  : 'max-h-56'
             }`}
           >
             {messages.length === 0 && (

@@ -58,6 +58,18 @@ test('multi-stop waypoint package migration is registered for explicit productio
   );
 });
 
+test('delivery verification migration is registered and transaction-wrapped', async () => {
+  const migration = migrations.find(item => item.id === '20261127_03');
+  assert.deepEqual(migration, {
+    id: '20261127_03',
+    file: '20261127_03_delivery_verification_codes.sql',
+    tables: ['delivery_verification_codes'],
+    columns: []
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  assert.match(extractMigrationBody(sql, migration.id), /CREATE TABLE delivery_verification_codes/);
+});
+
 test('multi-stop waypoint migration allows a route address with no package assigned directly to it', async () => {
   const migration = migrations.find(item => item.id === '20261127_02');
   const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
@@ -81,7 +93,8 @@ test('dispatch migration files have supported transaction wrappers', async () =>
     '20261109_02_dispatch_batches_and_communications.sql',
     '20261110_03_dispatch_calls_and_message_idempotency.sql',
     '20261127_01_enable_same_business_multi_stop_trips.sql',
-    '20261127_02_allow_zero_package_multi_stop_waypoints.sql'
+    '20261127_02_allow_zero_package_multi_stop_waypoints.sql',
+    '20261127_03_delivery_verification_codes.sql'
   ]) {
     const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
     assert.ok(extractMigrationBody(sql, file).length > 0);

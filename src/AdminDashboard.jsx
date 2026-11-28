@@ -1,18 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   Bell,
   Building2,
-  CheckCircle2,
+  ChevronLeft,
   ChevronDown,
-  CircleAlert,
   CircleHelp,
-  Clock3,
   ExternalLink,
-  Filter,
   MapPin,
   Menu,
-  Package,
+  Phone,
   Route,
   Search,
   Truck,
@@ -20,12 +16,44 @@ import {
 } from 'lucide-react';
 import { ADMIN_NAV_ITEMS } from './adminNavigation.js';
 import DirectDriverChatPanel from './DirectDriverChatPanel.jsx';
+import DeliveryChatPanel from './DeliveryChatPanel.jsx';
 import './AdminDashboard.css';
 
 const FAILED_STATUSES = new Set(['FAILED', 'UNDELIVERED', 'DELIVERY_FAILED']);
-const isDelivered = stop => stop.status === 'DELIVERED';
-const isFailed = stop => FAILED_STATUSES.has(String(stop.status || '').toUpperCase());
+const isDelivered = stop => ['DELIVERED', 'COMPLETED'].includes(
+  String(stop.dispatchStatus || stop.status || '').toUpperCase()
+);
+const isFailed = stop => FAILED_STATUSES.has(
+  String(stop.dispatchStatus || stop.status || '').toUpperCase()
+);
 const getStopDate = stop => stop.deliveredAt || stop.failedAt || stop.createdAt || stop.createdOn || null;
+
+function getRecentSortTime(stop) {
+  const value = stop.updatedAt || stop.createdAt || stop.createdOn || stop.deliveredAt || stop.failedAt;
+  const time = new Date(value || 0).getTime();
+  return Number.isFinite(time) ? time : 0;
+}
+
+function groupStopsByRider(stops, drivers) {
+  const groups = new Map();
+  stops.forEach(stop => {
+    const key = stop.assignedDriverId || 'UNASSIGNED';
+    if (!groups.has(key)) {
+      groups.set(key, {
+        id: key,
+        rider: drivers.find(driver => driver.id === stop.assignedDriverId) || null,
+        stops: []
+      });
+    }
+    groups.get(key).stops.push(stop);
+  });
+  return [...groups.values()]
+    .map(group => ({
+      ...group,
+      stops: [...group.stops].sort((a, b) => getRecentSortTime(b) - getRecentSortTime(a))
+    }))
+    .sort((a, b) => getRecentSortTime(b.stops[0]) - getRecentSortTime(a.stops[0]));
+}
 
 function formatDate(value) {
   if (!value) return '—';
@@ -46,10 +74,21 @@ function formatRelativeTime(value, now) {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+function getRiderVehicleSummary(rider) {
+  const type = String(rider.vehicleType || '').replaceAll('_', ' ').toLowerCase()
+    .replace(/\b\w/g, letter => letter.toUpperCase());
+  const vehicle = String(rider.vehicle || '');
+  const details = vehicle && type && vehicle.toLowerCase() !== type.toLowerCase()
+    ? [type, vehicle]
+    : [vehicle || type];
+  return details.filter(Boolean).join(' · ') || rider.zone || 'Delivery rider';
+}
+
 function getStatusLabel(status) {
-  if (isDelivered({ status })) return 'Completed';
-  if (isFailed({ status })) return 'Failed';
-  if (status === 'IN_PROGRESS') return 'In progress';
+  const normalized = String(status || '').toUpperCase();
+  if (isDelivered({ status: normalized })) return 'Delivered';
+  if (isFailed({ status: normalized })) return 'Failed';
+  if (normalized === 'IN_PROGRESS') return 'In progress';
   return 'Pending';
 }
 
@@ -94,51 +133,6 @@ function getPeriodRows(stops, period, now) {
     });
   }
   return rows;
-}
-
-function makeActivityItems(stops, drivers) {
-  const items = [];
-  stops.forEach(stop => {
-    const customer = stop.customerName || stop.name || 'Delivery';
-    const driver = drivers.find(item => item.id === stop.assignedDriverId);
-    [
-      { date: stop.createdAt || stop.createdOn, label: 'New delivery created', detail: customer, icon: Package },
-      { date: stop.assignedAt, label: 'Driver assigned', detail: driver?.name || customer, icon: Truck },
-      { date: stop.acceptedAt, label: 'Delivery accepted', detail: driver?.name || customer, icon: CheckCircle2 },
-      { date: stop.pickedUpAt, label: 'Package picked up', detail: customer, icon: MapPin },
-      { date: stop.deliveredAt, label: 'Delivery completed', detail: customer, icon: CheckCircle2 },
-      { date: stop.failedAt, label: 'Failed delivery reported', detail: customer, icon: CircleAlert }
-    ].forEach(activity => {
-      if (activity.date && Number.isFinite(new Date(activity.date).getTime())) {
-        items.push({ ...activity, id: `${stop.id}-${activity.label}` });
-      }
-    });
-  });
-  drivers.forEach(driver => {
-    if (driver.routeUpdatedAt && Number.isFinite(new Date(driver.routeUpdatedAt).getTime())) {
-      items.push({
-        id: `${driver.id}-route-updated`,
-        date: driver.routeUpdatedAt,
-        label: driver.routeStatus === 'PENDING' ? 'Driver assigned' : 'Route updated',
-        detail: driver.name,
-        icon: Truck
-      });
-    }
-  });
-  return items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 6);
-}
-
-function StatCard({ icon: Icon, label, value, note, tone }) {
-  return (
-    <article className={`admin-stat-card tone-${tone}`}>
-      <div className="admin-stat-icon"><Icon size={19} strokeWidth={2} /></div>
-      <div className="admin-stat-copy">
-        <p>{label}</p>
-        <strong>{value}</strong>
-        <span>{note}</span>
-      </div>
-    </article>
-  );
 }
 
 function DeliveryChart({ stops, now }) {
@@ -215,15 +209,120 @@ function DeliveryChart({ stops, now }) {
   );
 }
 
-function DeliveryTable({ stops, drivers, onViewDelivery, search, onSearchChange }) {
-  const [filter, setFilter] = useState('ALL');
-  const [page, setPage] = useState(1);
-  const pageSize = 8;
+function RecentRidesPanel({ stops, drivers, recentlyViewedIds, onNavigate, onOpenRider, onOpenRide }) {
+  const recentStops = useMemo(() => {
+    const viewed = recentlyViewedIds
+      .map(id => stops.find(stop => stop.id === id))
+      .filter(Boolean);
+    const newest = [...stops].sort((a, b) => getRecentSortTime(b) - getRecentSortTime(a));
+    return [...viewed, ...newest.filter(stop => !viewed.some(item => item.id === stop.id))].slice(0, 3);
+  }, [stops, recentlyViewedIds]);
+  const groups = groupStopsByRider(recentStops, drivers);
+
+  return (
+    <section className="admin-panel admin-recent-panel">
+      <div className="admin-panel-heading">
+        <div><h2>Recent rides</h2><p>Rides you recently opened and the latest fleet activity</p></div>
+        <button type="button" className="admin-text-link" onClick={() => onNavigate('DELIVERIES')}>See more <ExternalLink size={14} /></button>
+      </div>
+      {groups.length ? (
+        <div className="admin-recent-groups">
+          {groups.map(group => (
+            <article className="admin-rider-group" key={group.id}>
+              <div className="admin-rider-group-heading">
+                {group.rider ? (
+                  <button type="button" onClick={() => onOpenRider(group.rider)}>
+                    <span className="admin-driver-avatar">{String(group.rider.name || '?').slice(0, 1).toUpperCase()}</span>
+                    <span><strong>{group.rider.name}</strong><small>View rider profile · {group.stops.length} recent {group.stops.length === 1 ? 'ride' : 'rides'}</small></span>
+                  </button>
+                ) : (
+                  <span><strong>Unassigned rides</strong><small>{group.stops.length} recent {group.stops.length === 1 ? 'ride' : 'rides'}</small></span>
+                )}
+              </div>
+              {group.stops.map(stop => (
+                <button className="admin-recent-ride" type="button" key={stop.id} onClick={() => onOpenRide(stop)}>
+                  <span><strong>{stop.name || stop.customerName || 'Delivery'}</strong><small>{stop.address || 'Destination not provided'}</small></span>
+                  <span className={`admin-status-badge status-${getStatusLabel(stop.dispatchStatus || stop.status).toLowerCase().replace(' ', '-')}`}>{getStatusLabel(stop.dispatchStatus || stop.status)}</span>
+                </button>
+              ))}
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="admin-history-empty">New rides will appear here.</div>
+      )}
+    </section>
+  );
+}
+
+function RiderHistoryProfile({ rider, stops, currentUser, request, isPreviewSession, now, backLabel, onBack, onOpenRide }) {
+  const riderStops = [...stops]
+    .filter(stop => stop.assignedDriverId === rider.id)
+    .sort((a, b) => getRecentSortTime(b) - getRecentSortTime(a));
+  return (
+    <section className="admin-panel admin-history-panel">
+      <button type="button" className="admin-history-back-button" onClick={onBack}>
+        <ChevronLeft size={18} aria-hidden="true" />
+        <span>Back to {backLabel}</span>
+      </button>
+      <div className="admin-history-profile-heading">
+        <div className="admin-history-profile-avatar" aria-hidden="true">
+          {String(rider.name || '?').slice(0, 1).toUpperCase()}
+        </div>
+        <div className="admin-history-profile-copy">
+          <h2>{rider.name}</h2>
+          <p>{getRiderVehicleSummary(rider)} · {riderStops.length} {riderStops.length === 1 ? 'ride' : 'rides'}</p>
+        </div>
+        {rider.phone && (
+          <a className="admin-history-call-button" href={`tel:${rider.phone}`} aria-label={`Call ${rider.name}`}>
+            <Phone size={17} aria-hidden="true" />
+          </a>
+        )}
+        <span className={`admin-driver-status ${rider.isTracking ? 'is-online' : ''}`}><i />{rider.routeStatus === 'IN_PROGRESS' ? 'On route' : rider.isTracking ? 'Sharing location' : 'Offline'}</span>
+      </div>
+      {rider.isTracking && Number.isFinite(rider.lat) && Number.isFinite(rider.lng) && (
+        <p className="admin-rider-location">
+          <MapPin size={14} /> Current location {rider.lat.toFixed(5)}, {rider.lng.toFixed(5)}
+          {rider.locationUpdatedAt ? ` · Updated ${formatRelativeTime(rider.locationUpdatedAt, now)}` : ''}
+        </p>
+      )}
+      <div className="admin-history-list">
+        {riderStops.map(stop => (
+          <button className="admin-history-card" key={stop.id} type="button" onClick={() => onOpenRide(stop)}>
+            <span className="admin-history-card-heading">
+              <span><strong>{stop.name || stop.customerName || 'Delivery'}</strong><small>{stop.trackingId || stop.id}</small></span>
+              <span className={`admin-status-badge status-${getStatusLabel(stop.dispatchStatus || stop.status).toLowerCase().replace(' ', '-')}`}>{getStatusLabel(stop.dispatchStatus || stop.status)}</span>
+            </span>
+            <span className="admin-history-route">
+              <span><MapPin size={14} aria-hidden="true" />{stop.pickupAddress || stop.pickupLocation || 'Pickup not provided'}</span>
+              <span><MapPin size={14} aria-hidden="true" />{stop.address || 'Destination not provided'}</span>
+            </span>
+            <span className="admin-history-card-footer"><span>{stop.customerName || 'Recipient not provided'}</span><span>{formatDate(getStopDate(stop))}</span></span>
+          </button>
+        ))}
+        {riderStops.length === 0 && <div className="admin-history-empty">No rides are assigned to this rider yet.</div>}
+      </div>
+      {!isPreviewSession && rider.ownerAdminId === currentUser.id && (
+        <DirectDriverChatPanel
+          key={rider.id}
+          driverId={rider.id}
+          adminId={currentUser.id}
+          currentUserId={currentUser.id}
+          role="ADMIN"
+          request={request}
+        />
+      )}
+    </section>
+  );
+}
+
+function HistoryPanel({ stops, drivers, search, onSearchChange, onOpenRider, onOpenRide }) {
+  const [category, setCategory] = useState('ONGOING');
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return stops.filter(stop => {
-      const status = isDelivered(stop) ? 'COMPLETED' : isFailed(stop) ? 'FAILED' : 'PENDING';
-      if (filter !== 'ALL' && status !== filter) return false;
+      if (category === 'DELIVERED' && !isDelivered(stop)) return false;
+      if (category === 'ONGOING' && isDelivered(stop)) return false;
       if (!query) return true;
       const driver = drivers.find(item => item.id === stop.assignedDriverId);
       return [
@@ -235,105 +334,77 @@ function DeliveryTable({ stops, drivers, onViewDelivery, search, onSearchChange 
         stop.pickupAddress,
         driver?.name
       ].some(value => String(value || '').toLowerCase().includes(query));
-    }).sort((a, b) => {
-      const aDate = new Date(getStopDate(a) || 0).getTime();
-      const bDate = new Date(getStopDate(b) || 0).getTime();
-      return bDate - aDate;
-    });
-  }, [stops, drivers, search, filter]);
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const currentPage = Math.min(page, pages);
-  const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-
-  const changeFilter = value => {
-    setFilter(value);
-    setPage(1);
-  };
+    }).sort((a, b) => getRecentSortTime(b) - getRecentSortTime(a));
+  }, [stops, drivers, search, category]);
+  const ongoingCount = stops.filter(stop => !isDelivered(stop)).length;
+  const deliveredCount = stops.filter(isDelivered).length;
+  const groups = groupStopsByRider(filtered, drivers);
 
   return (
-    <section className="admin-panel admin-deliveries-panel">
-      <div className="admin-panel-heading admin-table-heading">
+    <section className="admin-panel admin-history-panel">
+      <div className="admin-panel-heading admin-history-heading">
         <div>
-          <h2>Recent deliveries</h2>
-          <p>Search and review deliveries recorded in your fleet</p>
+          <h2>Ride history</h2>
+          <p>Open a ride to see rider details, location, chat, and calls</p>
         </div>
-        <div className="admin-table-controls">
-          <label className="admin-table-search">
-            <Search size={16} aria-hidden="true" />
-            <input
-              type="search"
-              value={search}
-              onChange={event => {
-                onSearchChange(event.target.value);
-                setPage(1);
-              }}
-              placeholder="Search deliveries"
-              aria-label="Search deliveries"
-            />
-          </label>
-          <label className="admin-filter-select">
-            <Filter size={15} aria-hidden="true" />
-            <select value={filter} onChange={event => changeFilter(event.target.value)} aria-label="Filter by status">
-              <option value="ALL">All statuses</option>
-              <option value="PENDING">Pending</option>
-              <option value="COMPLETED">Completed</option>
-              <option value="FAILED">Failed</option>
-            </select>
-          </label>
-        </div>
+        <label className="admin-table-search">
+          <Search size={16} aria-hidden="true" />
+          <input
+            type="search"
+            value={search}
+            onChange={event => onSearchChange(event.target.value)}
+            placeholder="Search rides"
+            aria-label="Search rides"
+          />
+        </label>
       </div>
-      <div className="admin-table-scroll">
-        <table className="admin-deliveries-table">
-          <thead>
-            <tr>
-              <th>Tracking ID</th>
-              <th>Customer</th>
-              <th>Pickup location</th>
-              <th>Destination</th>
-              <th>Assigned driver</th>
-              <th>Delivery date</th>
-              <th>Status</th>
-              <th><span className="admin-visually-hidden">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map(stop => {
-              const driver = drivers.find(item => item.id === stop.assignedDriverId);
-              const label = getStatusLabel(stop.status);
-              const pickup = stop.pickupAddress || stop.pickupLocation || '—';
-              return (
-                <tr key={stop.id}>
-                  <td className="admin-tracking-id">{stop.trackingId || stop.id}</td>
-                  <td>{stop.customerName || '—'}</td>
-                  <td>{pickup}</td>
-                  <td>{stop.address || stop.name || '—'}</td>
-                  <td>{driver?.name || 'Unassigned'}</td>
-                  <td>{formatDate(getStopDate(stop))}</td>
-                  <td><span className={`admin-status-badge status-${label.toLowerCase().replace(' ', '-')}`}>{label}</span></td>
-                  <td>
-                    <button className="admin-view-button" type="button" onClick={() => onViewDelivery(stop)}>
-                      View
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-            {visible.length === 0 && (
-              <tr><td className="admin-table-empty" colSpan="8">No deliveries match your search and filters.</td></tr>
+      <div className="admin-history-tabs" role="group" aria-label="Ride history category">
+        <button type="button" aria-pressed={category === 'ONGOING'} onClick={() => setCategory('ONGOING')}>
+          Pending / Ongoing <span>{ongoingCount}</span>
+        </button>
+        <button type="button" aria-pressed={category === 'DELIVERED'} onClick={() => setCategory('DELIVERED')}>
+          Delivered <span>{deliveredCount}</span>
+        </button>
+      </div>
+      <div className="admin-history-list">
+        {groups.map(group => (
+          <article className="admin-rider-group" key={group.id}>
+            {group.rider ? (
+              <button type="button" className="admin-history-rider-button" onClick={() => onOpenRider(group.rider)}>
+                <span className="admin-driver-avatar">{String(group.rider.name || '?').slice(0, 1).toUpperCase()}</span>
+                <span><strong>{group.rider.name}</strong><small>{group.rider.vehicle || group.rider.zone || 'Rider profile'}</small></span>
+                <span className="admin-panel-count">{group.stops.length} {group.stops.length === 1 ? 'ride' : 'rides'}</span>
+              </button>
+            ) : (
+              <div className="admin-history-unassigned-heading"><strong>Unassigned rides</strong><span>{group.stops.length}</span></div>
             )}
-          </tbody>
-        </table>
-      </div>
-      <div className="admin-table-footer">
-        <span>{filtered.length ? `Showing ${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, filtered.length)} of ${filtered.length}` : 'No deliveries'}</span>
-        <div>
-          <button type="button" onClick={() => setPage(current => Math.max(1, current - 1))} disabled={currentPage === 1}>Previous</button>
-          <span>Page {currentPage} of {pages}</span>
-          <button type="button" onClick={() => setPage(current => Math.min(pages, current + 1))} disabled={currentPage === pages}>Next</button>
-        </div>
+            {group.stops.slice(0, 1).map(stop => (
+              <button className="admin-recent-ride" type="button" key={stop.id} onClick={() => onOpenRide(stop)}>
+                <span><strong>{stop.name || stop.customerName || 'Delivery'}</strong><small>{stop.address || 'Destination not provided'}</small></span>
+                <span className={`admin-status-badge status-${getStatusLabel(stop.dispatchStatus || stop.status).toLowerCase().replace(' ', '-')}`}>{getStatusLabel(stop.dispatchStatus || stop.status)}</span>
+              </button>
+            ))}
+            {group.stops.length > 1 && <p className="admin-history-more-rides">+{group.stops.length - 1} more in this rider&apos;s profile</p>}
+          </article>
+        ))}
+        {groups.length === 0 && (
+          <div className="admin-history-empty">
+            {stops.length === 0
+              ? 'Rides will appear here when they are created.'
+              : 'No rides match your search in this category.'}
+          </div>
+        )}
       </div>
     </section>
   );
+}
+
+function formatRideStatus(stop, rider) {
+  const status = String(stop.dispatchStatus || stop.status || '').toUpperCase();
+  if (isDelivered(stop) || ['DELIVERED', 'COMPLETED'].includes(status)) return 'Delivered';
+  if (isFailed(stop) || ['FAILED', 'UNDELIVERED', 'DELIVERY_FAILED'].includes(status)) return 'Failed';
+  if (status === 'IN_PROGRESS' || rider?.routeStatus === 'IN_PROGRESS') return 'On the way';
+  return 'Pending';
 }
 
 function DriversPanel({ drivers, stops, now, onViewDriver }) {
@@ -375,58 +446,6 @@ function DriversPanel({ drivers, stops, now, onViewDriver }) {
   );
 }
 
-function ActivityPanel({ stops, drivers, now }) {
-  const items = useMemo(() => makeActivityItems(stops, drivers), [stops, drivers]);
-  return (
-    <section className="admin-panel admin-activity-panel">
-      <div className="admin-panel-heading"><div><h2>Recent activity</h2><p>Updates with timestamps recorded by your fleet</p></div><Activity size={18} /></div>
-      {items.length ? (
-        <ol className="admin-activity-list">
-          {items.map(item => {
-            const Icon = item.icon;
-            return (
-              <li key={item.id}>
-                <span className="admin-activity-icon"><Icon size={15} /></span>
-                <div><strong>{item.label}</strong><span>{item.detail}</span></div>
-                <time dateTime={new Date(item.date).toISOString()}>{formatRelativeTime(item.date, now)}</time>
-              </li>
-            );
-          })}
-        </ol>
-      ) : (
-        <div className="admin-activity-empty">Activity will appear when delivery or route events include recorded timestamps.</div>
-      )}
-    </section>
-  );
-}
-
-function MapPanel({ mapContent, deliveries, onOpenTracking }) {
-  const mappedDeliveries = deliveries.filter(stop => Number.isFinite(stop.lat) && Number.isFinite(stop.lng));
-  const mappedCount = mappedDeliveries.length;
-  return (
-    <section className="admin-panel admin-live-map-panel">
-      <div className="admin-panel-heading">
-        <div><h2>Live delivery map</h2><p>Delivery locations and fresh driver GPS updates</p></div>
-        <button type="button" className="admin-text-link" onClick={onOpenTracking}>Open Live Tracking <ExternalLink size={14} /></button>
-      </div>
-      <div className="admin-map-frame">{mapContent}</div>
-      <div className="admin-map-caption">
-        <span><i className="map-key-delivery" /> Delivery destinations <b>{mappedCount}</b></span>
-        <span><i className="map-key-driver" /> Fresh driver locations</span>
-      </div>
-      {mappedDeliveries.length > 0 && (
-        <div className="admin-map-location-list" aria-label="Mapped delivery destinations">
-          {mappedDeliveries.slice(0, 3).map(stop => (
-            <span key={stop.id}><MapPin size={12} />{stop.customerName || stop.name || 'Delivery'} · {stop.address || `${stop.lat.toFixed(4)}, ${stop.lng.toFixed(4)}`}</span>
-          ))}
-          {mappedDeliveries.length > 3 && <span>+{mappedDeliveries.length - 3} more destinations</span>}
-        </div>
-      )}
-      <p className="admin-map-note">Driver markers appear only while a driver is sharing a recent GPS location. Delivery markers use saved coordinates.</p>
-    </section>
-  );
-}
-
 function PlaceholderPage({ page, stops, onNavigate }) {
   const item = ADMIN_NAV_ITEMS.find(nav => nav.id === page);
   const Icon = item?.icon || Building2;
@@ -458,6 +477,7 @@ export default function AdminDashboard({
   isPreviewSession,
   stops,
   drivers,
+  selectedStopId,
   now,
   mapContent,
   profileMenu,
@@ -469,6 +489,14 @@ export default function AdminDashboard({
 }) {
   const [selectedDelivery, setSelectedDelivery] = useState(null);
   const [selectedDriver, setSelectedDriver] = useState(null);
+  const [selectedRiderId, setSelectedRiderId] = useState('');
+  const [trackingReturn, setTrackingReturn] = useState({ page: 'DELIVERIES', riderId: '' });
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState([]);
+  const restoreRiderOnReturnRef = useRef(null);
+  const selectedDeliveryDriver = selectedDelivery
+    ? drivers.find(driver => driver.id === selectedDelivery.assignedDriverId)
+    : null;
+  const selectedRider = drivers.find(driver => driver.id === selectedRiderId) || null;
   const total = stops.length;
   const completed = stops.filter(isDelivered).length;
   const failed = stops.filter(isFailed).length;
@@ -480,26 +508,62 @@ export default function AdminDashboard({
   ).length;
   const notifications = pending;
   const title = ADMIN_NAV_ITEMS.find(item => item.id === page)?.label || 'Dashboard';
-
-  const changePercent = useMemo(() => {
-    const currentPeriodStart = now - (30 * 24 * 60 * 60 * 1000);
-    const previousPeriodStart = currentPeriodStart - (30 * 24 * 60 * 60 * 1000);
-    const current = stops.filter(stop => isDelivered(stop) && stop.deliveredAt && new Date(stop.deliveredAt).getTime() >= currentPeriodStart).length;
-    const previous = stops.filter(stop => isDelivered(stop) && stop.deliveredAt && new Date(stop.deliveredAt).getTime() >= previousPeriodStart && new Date(stop.deliveredAt).getTime() < currentPeriodStart).length;
-    if (!previous) return 'No prior-period baseline';
-    const percent = Math.round(((current - previous) / previous) * 100);
-    return `${percent > 0 ? '+' : ''}${percent}% vs prior 30 days`;
-  }, [stops, now]);
-
+  const rememberRide = stop => {
+    setRecentlyViewedIds(previous => [stop.id, ...previous.filter(id => id !== stop.id)].slice(0, 3));
+  };
   const openDelivery = stop => {
+    rememberRide(stop);
     setSelectedDelivery(stop);
   };
+  const openRiderProfile = rider => {
+    const latestRide = stops
+      .filter(stop => stop.assignedDriverId === rider.id)
+      .sort((a, b) => getRecentSortTime(b) - getRecentSortTime(a))[0];
+    if (latestRide) rememberRide(latestRide);
+    setSelectedRiderId(rider.id);
+  };
+  const openRideTracking = stop => {
+    if (!stop.assignedDriverId) {
+      openDelivery(stop);
+      return;
+    }
+    rememberRide(stop);
+    setTrackingReturn({
+      page: page === 'OVERVIEW' ? 'OVERVIEW' : 'DELIVERIES',
+      riderId: selectedRiderId
+    });
+    setSelectedRiderId('');
+    onTrackDriver(stop.assignedDriverId, stop.id);
+  };
+  const navigate = view => {
+    setSelectedRiderId('');
+    onNavigate(view);
+  };
+  const returnFromTracking = () => {
+    restoreRiderOnReturnRef.current = trackingReturn.riderId
+      ? { page: trackingReturn.page, riderId: trackingReturn.riderId }
+      : null;
+    navigate(trackingReturn.page);
+  };
+  useEffect(() => {
+    const restore = restoreRiderOnReturnRef.current;
+    restoreRiderOnReturnRef.current = null;
+    setSelectedRiderId(restore?.page === page ? restore.riderId : '');
+    setSelectedDelivery(null);
+  }, [page]);
 
   const overview = page === 'OVERVIEW';
   const isFullMap = page === 'LIVE_TRACKING';
-  const showDeliveries = overview || page === 'DELIVERIES';
-  const showDrivers = overview || page === 'DRIVERS';
-  const showAnalytics = overview || page === 'ANALYTICS';
+  const showHistory = page === 'DELIVERIES';
+  const showDrivers = page === 'DRIVERS';
+  const showAnalytics = page === 'ANALYTICS';
+  const selectedTrackingDelivery = stops.find(stop => stop.id === selectedStopId) || null;
+  const selectedTrackingDriver = selectedTrackingDelivery
+    ? drivers.find(driver => driver.id === selectedTrackingDelivery.assignedDriverId)
+    : null;
+  const selectedTrackingStatus = selectedTrackingDelivery
+    ? formatRideStatus(selectedTrackingDelivery, selectedTrackingDriver)
+    : '';
 
   return (
     <main className="tobs-admin-dashboard">
@@ -513,22 +577,12 @@ export default function AdminDashboard({
           <p>{overview ? 'Here is what is happening across your fleet today.' : 'Manage and monitor your DropLag operations.'}</p>
         </div>
         <div className="admin-topbar-actions">
-          <label className="admin-global-search">
-            <Search size={17} aria-hidden="true" />
-            <input
-              type="search"
-              placeholder="Search deliveries..."
-              value={search}
-              onChange={event => onSearchChange(event.target.value)}
-              aria-label="Search deliveries"
-            />
-          </label>
           <button
             type="button"
             className="admin-icon-button admin-notification-button"
             title={`${notifications} pending deliveries`}
             aria-label={`${notifications} pending deliveries`}
-            onClick={() => onNavigate('NOTIFICATIONS')}
+            onClick={() => navigate('NOTIFICATIONS')}
           >
             <Bell size={18} />
             {notifications > 0 && <span>{notifications > 99 ? '99+' : notifications}</span>}
@@ -546,51 +600,118 @@ export default function AdminDashboard({
       {isFullMap ? (
         <div className="admin-page-content admin-full-map-page">
           <div className="admin-map-page-heading">
-            <div><h2>Live Tracking</h2><p>Only current, driver-shared GPS locations are shown on the map.</p></div>
+            <div className="admin-map-page-title">
+              <button
+                type="button"
+                className="admin-history-back-icon"
+                onClick={returnFromTracking}
+                aria-label={`Back to ${trackingReturn.page === 'OVERVIEW' ? 'overview' : 'history'}`}
+              >
+                <ChevronLeft size={20} aria-hidden="true" />
+              </button>
+              <div><h2>Live Tracking</h2><p>Only current, driver-shared GPS locations are shown on the map.</p></div>
+            </div>
             <span className="admin-live-indicator"><i />{activeDrivers} drivers sharing location</span>
           </div>
+          {selectedTrackingDriver && (
+            <div className="admin-tracking-rider-summary">
+              <span className="admin-history-profile-avatar" aria-hidden="true">
+                {String(selectedTrackingDriver.name || '?').slice(0, 1).toUpperCase()}
+              </span>
+              <span className="admin-tracking-rider-copy">
+                <strong>{selectedTrackingDriver.name}</strong>
+                <small>{getRiderVehicleSummary(selectedTrackingDriver)}</small>
+              </span>
+              {selectedTrackingDriver.phone && (
+                <a className="admin-history-call-button" href={`tel:${selectedTrackingDriver.phone}`} aria-label={`Call ${selectedTrackingDriver.name}`}>
+                  <Phone size={17} aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          )}
           <div className="admin-map-frame admin-map-frame-full">{mapContent}</div>
           <div className="admin-map-caption"><span><i className="map-key-delivery" /> Delivery destinations</span><span><i className="map-key-driver" /> Fresh driver locations</span></div>
+          {selectedTrackingDelivery && (
+            <section className="admin-panel admin-tracking-details" aria-labelledby="tracking-ride-title">
+              <div className="admin-panel-heading">
+                <div>
+                  <h2 id="tracking-ride-title">{selectedTrackingDelivery.name || selectedTrackingDelivery.customerName || 'Selected ride'}</h2>
+                  <p>{selectedTrackingDelivery.trackingId || selectedTrackingDelivery.id} · {formatRideStatus(selectedTrackingDelivery, selectedTrackingDriver)}</p>
+                </div>
+                <span className={`admin-status-badge status-${selectedTrackingStatus.toLowerCase().replaceAll(' ', '-')}`}>
+                  {selectedTrackingStatus}
+                </span>
+              </div>
+              <dl className="admin-tracking-details-list">
+                <div><dt>Destination</dt><dd>{selectedTrackingDelivery.address || selectedTrackingDelivery.name || 'Address not provided'}</dd></div>
+                <div><dt>Pickup</dt><dd>{selectedTrackingDelivery.pickupAddress || selectedTrackingDelivery.pickupLocation || 'Pickup not provided'}</dd></div>
+                <div><dt>Rider</dt><dd>{selectedTrackingDriver?.name || 'Unassigned'}</dd></div>
+                <div><dt>Rider location</dt><dd>
+                  {selectedTrackingDriver && Number.isFinite(selectedTrackingDriver.lat) && Number.isFinite(selectedTrackingDriver.lng)
+                    ? `${selectedTrackingDriver.lat.toFixed(5)}, ${selectedTrackingDriver.lng.toFixed(5)}${selectedTrackingDriver.locationUpdatedAt ? ` · Updated ${formatRelativeTime(selectedTrackingDriver.locationUpdatedAt, now)}` : ''}`
+                    : 'No shared location available'}
+                </dd></div>
+              </dl>
+              {selectedTrackingDelivery.assignedDriverId && (
+                <DeliveryChatPanel
+                  key={selectedTrackingDelivery.id}
+                  deliveryId={selectedTrackingDelivery.id}
+                  currentUserId={currentUser.id}
+                  request={request}
+                  autoOpen
+                  conversationTitle={`Chat with ${selectedTrackingDriver?.name || 'rider'}`}
+                />
+              )}
+            </section>
+          )}
         </div>
       ) : page === 'ROUTES' ? (
         <section className="admin-panel admin-placeholder-panel">
           <span className="admin-placeholder-icon"><Route size={22} /></span>
           <h2>Route Planner</h2>
           <p>Use the route planning workspace to create, assign, and optimize delivery routes.</p>
-          <button type="button" className="admin-primary-button" onClick={() => onNavigate('OVERVIEW')}>Back to overview</button>
+          <button type="button" className="admin-primary-button" onClick={() => navigate('OVERVIEW')}>Back to overview</button>
         </section>
-      ) : (showDeliveries || showAnalytics || showDrivers) ? (
+      ) : (showHistory || showAnalytics || showDrivers || overview) ? (
         <div className="admin-page-content">
-          {overview && (
-            <section className="admin-stats-grid" aria-label="Delivery statistics">
-              <StatCard icon={Package} label="Total deliveries" value={total.toLocaleString()} note={`${completed.toLocaleString()} completed to date`} tone="blue" />
-              <StatCard icon={Clock3} label="Pending deliveries" value={pending.toLocaleString()} note="Awaiting completion" tone="amber" />
-              <StatCard icon={CheckCircle2} label="Completed deliveries" value={completed.toLocaleString()} note={changePercent} tone="green" />
-              <StatCard icon={Truck} label="Active drivers" value={activeDrivers.toLocaleString()} note={`${drivers.length} drivers in fleet`} tone="purple" />
-            </section>
-          )}
-          {showAnalytics && <DeliveryChart stops={stops} now={now} />}
-          {overview && (
-            <MapPanel
-              mapContent={mapContent}
-              deliveries={stops}
-              onOpenTracking={() => onNavigate('LIVE_TRACKING')}
-            />
-          )}
-          {showDeliveries && (
-            <DeliveryTable
+          {overview && !selectedRider && (
+            <RecentRidesPanel
               stops={stops}
               drivers={drivers}
-              onViewDelivery={openDelivery}
+              recentlyViewedIds={recentlyViewedIds}
+              onNavigate={navigate}
+              onOpenRider={openRiderProfile}
+              onOpenRide={openRideTracking}
+            />
+          )}
+          {showAnalytics && <DeliveryChart stops={stops} now={now} />}
+          {selectedRider && (overview || showHistory) && (
+            <RiderHistoryProfile
+              rider={selectedRider}
+              stops={stops}
+              currentUser={currentUser}
+              request={request}
+              isPreviewSession={isPreviewSession}
+              now={now}
+              backLabel={showHistory ? 'history' : 'recent rides'}
+              onBack={() => setSelectedRiderId('')}
+              onOpenRide={openRideTracking}
+            />
+          )}
+          {showHistory && !selectedRider && (
+            <HistoryPanel
+              stops={stops}
+              drivers={drivers}
               search={search}
               onSearchChange={onSearchChange}
+              onOpenRider={openRiderProfile}
+              onOpenRide={openRideTracking}
             />
           )}
           {showDrivers && <DriversPanel drivers={drivers} stops={stops} now={now} onViewDriver={setSelectedDriver} />}
-          {overview && <ActivityPanel stops={stops} drivers={drivers} now={now} />}
         </div>
       ) : (
-        <div className="admin-page-content"><PlaceholderPage page={page} stops={stops} onNavigate={onNavigate} /></div>
+        <div className="admin-page-content"><PlaceholderPage page={page} stops={stops} onNavigate={navigate} /></div>
       )}
 
       {selectedDelivery && (
@@ -606,11 +727,44 @@ export default function AdminDashboard({
               <div><dt>Customer</dt><dd>{selectedDelivery.customerName || '—'}</dd></div>
               <div><dt>Pickup location</dt><dd>{selectedDelivery.pickupAddress || selectedDelivery.pickupLocation || '—'}</dd></div>
               <div><dt>Destination</dt><dd>{selectedDelivery.address || '—'}</dd></div>
-              <div><dt>Assigned driver</dt><dd>{drivers.find(driver => driver.id === selectedDelivery.assignedDriverId)?.name || 'Unassigned'}</dd></div>
+              <div><dt>Assigned rider</dt><dd>{selectedDeliveryDriver?.name || 'Unassigned'}</dd></div>
+              {selectedDeliveryDriver?.phone && <div><dt>Rider phone</dt><dd>{selectedDeliveryDriver.phone}</dd></div>}
               <div><dt>Delivery date</dt><dd>{formatDate(getStopDate(selectedDelivery))}</dd></div>
-              <div><dt>Status</dt><dd><span className={`admin-status-badge status-${getStatusLabel(selectedDelivery.status).toLowerCase().replace(' ', '-')}`}>{getStatusLabel(selectedDelivery.status)}</span></dd></div>
+              <div><dt>Status</dt><dd><span className={`admin-status-badge status-${getStatusLabel(selectedDelivery.dispatchStatus || selectedDelivery.status).toLowerCase().replace(' ', '-')}`}>{getStatusLabel(selectedDelivery.dispatchStatus || selectedDelivery.status)}</span></dd></div>
+              <div><dt>Rider location</dt><dd>
+                {selectedDeliveryDriver
+                  && Number.isFinite(selectedDeliveryDriver.lat)
+                  && Number.isFinite(selectedDeliveryDriver.lng)
+                  ? `${selectedDeliveryDriver.lat.toFixed(5)}, ${selectedDeliveryDriver.lng.toFixed(5)}${selectedDeliveryDriver.locationUpdatedAt ? ` · Updated ${formatRelativeTime(selectedDeliveryDriver.locationUpdatedAt, now)}` : ''}`
+                  : 'No shared location available'}
+              </dd></div>
             </dl>
             {selectedDelivery.customerName && <p className="admin-delivery-recipient">Received by {selectedDelivery.customerName}</p>}
+            {selectedDelivery.assignedDriverId && (
+              <div className="admin-delivery-actions">
+                <button
+                  type="button"
+                  className="admin-primary-button"
+                  onClick={() => {
+                    const driverId = selectedDelivery.assignedDriverId;
+                    setSelectedDelivery(null);
+                    onTrackDriver(driverId, selectedDelivery.id);
+                  }}
+                >
+                  <MapPin size={15} /> Track rider live
+                </button>
+              </div>
+            )}
+            {!isPreviewSession && selectedDeliveryDriver?.ownerAdminId === currentUser.id && (
+              <DirectDriverChatPanel
+                key={selectedDeliveryDriver.id}
+                driverId={selectedDeliveryDriver.id}
+                adminId={currentUser.id}
+                currentUserId={currentUser.id}
+                role="ADMIN"
+                request={request}
+              />
+            )}
           </section>
         </div>
       )}

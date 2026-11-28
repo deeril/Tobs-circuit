@@ -108,6 +108,8 @@ const MAX_DELIVERY_ADDRESSES = 5;
 
 const createDeliveryAddressDraft = () => ({
   id: `l_${crypto.randomUUID()}`,
+  name: '',
+  receiverPhone: '',
   address: '',
   lat: null,
   lng: null
@@ -1022,6 +1024,7 @@ const [authError, setAuthError] = useState('');
   const [supportError, setSupportError] = useState('');
   const [activeDriverId, setActiveDriverId] = useState('');
   const [selectedStopId, setSelectedStopId] = useState(null);
+  const [driverRouteDetailStopId, setDriverRouteDetailStopId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [dashboardSearchQuery, setDashboardSearchQuery] = useState('');
 
@@ -1109,6 +1112,7 @@ const [authError, setAuthError] = useState('');
   const [selectedBookingRiderId, setSelectedBookingRiderId] = useState('');
   const [riderProfileReturnToFleet, setRiderProfileReturnToFleet] = useState(false);
   const [selectedRiderChatDeliveryId, setSelectedRiderChatDeliveryId] = useState('');
+  const [selectedBookingRiderRouteStopId, setSelectedBookingRiderRouteStopId] = useState('');
   const [riderDirectoryFilter, setRiderDirectoryFilter] = useState('OUT_FOR_DELIVERY');
   const deliverySheetPointerYRef = useRef(null);
   const [deliveryOfferError, setDeliveryOfferError] = useState('');
@@ -1151,9 +1155,10 @@ const [authError, setAuthError] = useState('');
     acceptsCrossBusinessBatches: currentUser?.acceptsCrossBusinessBatches === true
   });
   const [podStop, setPodStop] = useState(null);
+  const [deliveryVerificationCodes, setDeliveryVerificationCodes] = useState({});
+  const [deliveryCodeInput, setDeliveryCodeInput] = useState('');
+  const [verificationCodeSendingId, setVerificationCodeSendingId] = useState('');
   const [newStopForm, setNewStopForm] = useState({
-    name: '',
-    receiverPhone: '',
     pickupAddress: '',
     pickupLat: null,
     pickupLng: null,
@@ -1172,6 +1177,7 @@ const [authError, setAuthError] = useState('');
     deadlineAt: ''
   });
   const [deliveryAddresses, setDeliveryAddresses] = useState(() => [createDeliveryAddressDraft()]);
+  const activeDeliveryAddress = deliveryAddresses[deliveryAddresses.length - 1];
   const [pickupLocationLoading, setPickupLocationLoading] = useState(false);
   const [pickupLocationError, setPickupLocationError] = useState('');
   const selectedDeliveryType = DELIVERY_TYPES.find(
@@ -1443,14 +1449,20 @@ const [authError, setAuthError] = useState('');
       'DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED'
     ]);
     return bookingRiders.map(rider => {
-      const activeDeliveryStops = stops.filter(stop =>
-        stop.assignedDriverId === rider.id
-        && !completedStatuses.has(String(stop.dispatchStatus || '').toUpperCase())
+      const allDeliveryStops = stops
+        .filter(stop => stop.assignedDriverId === rider.id)
+        .sort((left, right) =>
+          (left.routeOrder ?? left.routeSequence ?? Number.MAX_SAFE_INTEGER)
+            - (right.routeOrder ?? right.routeSequence ?? Number.MAX_SAFE_INTEGER)
+        );
+      const activeDeliveryStops = allDeliveryStops.filter(stop =>
+        !completedStatuses.has(String(stop.dispatchStatus || '').toUpperCase())
         && !completedStatuses.has(String(stop.status || '').toUpperCase())
       );
       const routeStatus = String(rider.routeStatus || '').toUpperCase();
       return {
         ...rider,
+        allDeliveryStops,
         activeDeliveryStops,
         activeDeliveryCount: activeDeliveryStops.length,
         isOutForDelivery: activeDeliveryStops.length > 0 || routeStatus === 'IN_PROGRESS'
@@ -1462,6 +1474,10 @@ const [authError, setAuthError] = useState('');
     ? ridersOutForDelivery
     : bookingRiderSummaries;
   const selectedBookingRider = bookingRiderSummaries.find(rider => rider.id === selectedBookingRiderId);
+  const selectedBookingRiderRouteStop = selectedBookingRider?.allDeliveryStops.find(stop =>
+    stop.id === selectedBookingRiderRouteStopId
+  ) || selectedBookingRider?.activeDeliveryStops[0] || selectedBookingRider?.allDeliveryStops[0] || null;
+  const selectedBookingRiderMapStopId = selectedBookingRiderRouteStop?.id || null;
   const selectedRiderChatStop = selectedBookingRider?.activeDeliveryStops.find(stop =>
     stop.id === selectedRiderChatDeliveryId
   ) || selectedBookingRider?.activeDeliveryStops[0] || null;
@@ -1474,10 +1490,10 @@ const [authError, setAuthError] = useState('');
     && clockNow - selectedBookingRiderLocationTimestamp < 90_000;
   const selectedBookingRiderMapCenter = selectedBookingRiderHasLocation
     ? { lat: selectedBookingRider.lat, lng: selectedBookingRider.lng }
-    : selectedBookingRider?.activeDeliveryStops?.[0]
+    : selectedBookingRiderRouteStop
       ? {
-        lat: selectedBookingRider.activeDeliveryStops[0].pickupLat ?? selectedBookingRider.activeDeliveryStops[0].lat ?? startDepot.lat,
-        lng: selectedBookingRider.activeDeliveryStops[0].pickupLng ?? selectedBookingRider.activeDeliveryStops[0].lng ?? startDepot.lng
+        lat: selectedBookingRiderRouteStop.lat ?? startDepot.lat,
+        lng: selectedBookingRiderRouteStop.lng ?? startDepot.lng
       }
       : { lat: startDepot.lat, lng: startDepot.lng };
   // Current Selected Driver Object
@@ -1488,10 +1504,23 @@ const [authError, setAuthError] = useState('');
     ? orgLogoStore.byOrg[(currentUser.orgName || '').trim().toLowerCase()] || BRAND_LOGO_URL
     : BRAND_LOGO_URL;
   const driverRouteStops = stops.filter(stop => stop.assignedDriverId === currentUser?.id);
+  const selectedDriverRouteDetail = currentUser?.role === 'DRIVER'
+    ? driverRouteStops.find(stop => stop.id === driverRouteDetailStopId) || null
+    : null;
   const driverRecord = users.find(user => user.id === currentUser?.id);
   const driverRouteStatus = driverRouteStops.length > 0 && (driverRecord?.routeStatus || currentUser?.routeStatus) === 'IDLE'
     ? 'PENDING'
     : driverRecord?.routeStatus || currentUser?.routeStatus || (driverRouteStops.length > 0 ? 'PENDING' : 'IDLE');
+  const selectedDriverRouteStatus = selectedDriverRouteDetail
+    ? ['DELIVERED', 'COMPLETED'].includes(String(selectedDriverRouteDetail.dispatchStatus || selectedDriverRouteDetail.status).toUpperCase())
+      ? 'Delivered'
+      : ['FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED'].includes(String(selectedDriverRouteDetail.dispatchStatus || selectedDriverRouteDetail.status).toUpperCase())
+        ? 'Failed'
+        : String(selectedDriverRouteDetail.dispatchStatus || selectedDriverRouteDetail.status).toUpperCase() === 'IN_PROGRESS'
+          || driverRouteStatus === 'IN_PROGRESS'
+          ? 'On the way'
+          : 'Not started'
+    : '';
   const driverRouteStopCount = Math.max(driverRouteStops.length, driverRecord?.routeStopCount || 0);
   const hasPendingDriverRoute = currentUser?.role === 'DRIVER'
     && driverRouteStatus === 'PENDING'
@@ -1588,6 +1617,7 @@ const [authError, setAuthError] = useState('');
   const openFleetRiderProfile = driverId => {
     setActiveDriverId(driverId);
     setSelectedStopId(null);
+    setSelectedBookingRiderRouteStopId('');
     setRiderProfileReturnToFleet(true);
     setSelectedBookingRiderId(driverId);
     setRiderDirectoryFilter('ALL');
@@ -1644,7 +1674,7 @@ const [authError, setAuthError] = useState('');
         .filter(destination => destination.address.trim())
         .map((destination, index) => ({
           id: destination.id,
-          name: newStopForm.name || `New delivery ${index + 1}`,
+          name: destination.name || `New delivery ${index + 1}`,
           pickupAddress: newStopForm.pickupAddress,
           pickupLat: newStopForm.pickupLat,
           pickupLng: newStopForm.pickupLng,
@@ -1655,7 +1685,7 @@ const [authError, setAuthError] = useState('');
         }))
     ];
   }, [
-    deliveryAddresses, newStopForm.name, newStopForm.pickupAddress,
+    deliveryAddresses, newStopForm.pickupAddress,
     newStopForm.pickupLat, newStopForm.pickupLng,
     showAddStopModal, showDeliveryMap, showCandidateMap, stops
   ]);
@@ -2287,6 +2317,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
 
   const focusStopOnMap = (stop) => {
     setSelectedStopId(stop.id);
+    if (currentUser.role === 'DRIVER') setDriverRouteDetailStopId(stop.id);
     setMapExpanded(true);
   };
 
@@ -2406,24 +2437,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     }
   };
 
-  const addDeliveryAddress = () => {
-    setDeliveryAddresses(previous => previous.length >= MAX_DELIVERY_ADDRESSES
-      ? previous
-      : [...previous, createDeliveryAddressDraft()]);
-  };
-
-  const removeDeliveryAddress = id => {
-    const updatedAddresses = deliveryAddresses.filter(destination => destination.id !== id);
-    const nextAddresses = updatedAddresses.length > 0
-      ? updatedAddresses
-      : [createDeliveryAddressDraft()];
-    setDeliveryAddresses(nextAddresses);
-    setNewStopForm(previous => ({
-      ...previous,
-      address: nextAddresses[0].address,
-      lat: nextAddresses[0].lat,
-      lng: nextAddresses[0].lng
-    }));
+  const updateDeliveryProfile = (id, field, value) => {
+    setDeliveryAddresses(previous => previous.map(destination =>
+      destination.id === id ? { ...destination, [field]: value } : destination
+    ));
   };
 
   const openManualDeliveryForm = () => {
@@ -2431,6 +2448,16 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     setShowDeliveryMap(false);
     setShowCandidateMap(false);
     setShowDeliveryTypePicker(false);
+    setDeliveryAddresses(previous => {
+      const currentProfilesAreComplete = previous.every(destination =>
+        destination.address.trim()
+        && Number.isFinite(destination.lat)
+        && Number.isFinite(destination.lng)
+      );
+      return currentProfilesAreComplete && previous.length < MAX_DELIVERY_ADDRESSES
+        ? [...previous, createDeliveryAddressDraft()]
+        : previous;
+    });
     setShowAddStopModal(true);
     setMapExpanded(false);
   };
@@ -2537,6 +2564,28 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     }
   };
 
+  const issueDeliveryVerificationCode = async (stopId, { resend = false } = {}) => {
+    setVerificationCodeSendingId(stopId);
+    try {
+      const result = isPreviewSession
+        ? { sent: true, code: '123456' }
+        : await apiRequest(`/api/stops/${encodeURIComponent(stopId)}/verification-code`, {
+          method: 'POST',
+          body: JSON.stringify({ resend })
+        });
+      setDeliveryVerificationCodes(previous => ({
+        ...previous,
+        [stopId]: {
+          sent: result.sent === true,
+          code: result.code || (resend ? '' : previous[stopId]?.code || '')
+        }
+      }));
+      return result;
+    } finally {
+      setVerificationCodeSendingId('');
+    }
+  };
+
   const createDeliveryStop = async findRider => {
     const pickupAddress = newStopForm.pickupAddress.trim();
     const destinations = deliveryAddresses.map(destination => ({
@@ -2551,6 +2600,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       || destinations.length > MAX_DELIVERY_ADDRESSES
       || destinations.some(destination => !destination.address)) {
       setDeliveryOfferError('Enter a pickup address and complete every delivery address.');
+      return;
+    }
+    if (destinations.some(destination => !destination.receiverPhone)) {
+      setDeliveryOfferError('Enter a recipient phone number for every delivery address so each recipient can receive a unique code.');
       return;
     }
     if (findRider && (
@@ -2587,8 +2640,8 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
 
     const stopPayloads = destinations.map((destination, index) => ({
       id: destination.id,
-      name: newStopForm.name.trim() || destination.address,
-      receiverPhone: newStopForm.receiverPhone.trim(),
+      name: destination.name.trim() || destination.address,
+      receiverPhone: destination.receiverPhone.trim(),
       pickupAddress,
       pickupLat: newStopForm.pickupLat,
       pickupLng: newStopForm.pickupLng,
@@ -2605,7 +2658,8 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       riderEarningsNgn: index === 0 ? riderEarningsNgn : null,
       deliveryDeadlineAt,
       status: 'PENDING',
-      assignedDriverId: findRider ? '' : newStopForm.assignedDriverId
+      assignedDriverId: findRider ? '' : newStopForm.assignedDriverId,
+      deliveryVerificationRequired: true
     }));
     if (!findRider && !stopPayloads[0].assignedDriverId) {
       setDeliveryOfferError('Choose an existing route assignment or select “Save & Find Riders”.');
@@ -2631,6 +2685,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     try {
       if (isPreviewSession) {
         setStops(previous => [...previous, ...stopPayloads]);
+        for (const stop of stopPayloads) {
+          setDeliveryVerificationCodes(previous => ({
+            ...previous,
+            [stop.id]: { sent: true, code: '123456' }
+          }));
+        }
         if (findRider) {
           const sampleRiders = nearbyAvailableRiders.filter(rider =>
             !newStopForm.assignedDriverId || rider.id === newStopForm.assignedDriverId
@@ -2664,6 +2724,9 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       savedUsers = saved.users;
       setStops(savedStops);
       if (Array.isArray(savedUsers)) setUsers(savedUsers);
+      for (const stop of stopPayloads) {
+        await issueDeliveryVerificationCode(stop.id);
+      }
       if (findRider) {
         const offerResult = destinations.length > 1
           ? await apiRequest('/api/stops/route-offers', {
@@ -2696,8 +2759,6 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         setDeliveryBookingStep(riderCount > 0 ? 'SEARCHING' : 'RIDERS');
       }
       setNewStopForm({
-        name: '',
-        receiverPhone: '',
         pickupAddress,
         pickupLat: newStopForm.pickupLat,
         pickupLng: newStopForm.pickupLng,
@@ -2725,16 +2786,20 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     } catch (error) {
       console.error(savedStops ? 'Delivery saved, but rider offers could not be sent:' : 'Could not create the delivery:', error);
       if (savedStops) {
-        setDeliveryOfferError(`Delivery saved, but live rider search failed: ${error.message}. Retry the search here.`);
+        const savedDeliveryError = findRider
+          ? `Delivery saved, but recipient code or rider search could not be completed: ${error.message}. Retry from Unassigned Stops.`
+          : `Delivery saved, but the recipient code could not be sent: ${error.message}. Retry from Unassigned Stops.`;
+        setDeliveryOfferError(savedDeliveryError);
         setDeliverySearchFeedback({
           stopId: stopPayloads[0].id,
           state: 'error',
-          message: `Delivery saved, but live driver search failed: ${error.message}. Retry the search here.`
+          message: savedDeliveryError
         });
         setDeliveryBookingStopId(stopPayloads[0].id);
         setDeliveryBookingStep('PICKUP');
         setStops(savedStops);
         if (Array.isArray(savedUsers)) setUsers(savedUsers);
+        setShowAddStopModal(false);
       } else {
         setDeliveryOfferError(error.message);
       }
@@ -3236,6 +3301,16 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       setPodError('Enter the name of the person receiving the delivery.');
       return;
     }
+    if (podStop.deliveryVerificationRequired
+      && !/^\d{6}$/.test(deliveryCodeInput.trim())) {
+      setPodError('Enter the six-digit recipient delivery code.');
+      return;
+    }
+    if (isPreviewSession && podStop.deliveryVerificationRequired
+      && deliveryVerificationCodes[podStop.id]?.code !== deliveryCodeInput.trim()) {
+      setPodError('The recipient delivery code is incorrect.');
+      return;
+    }
     if (!signatureCaptured) {
       setPodError('Please capture the customer’s signature before confirming delivery.');
       return;
@@ -3274,6 +3349,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
             method: 'POST',
             body: JSON.stringify({
               customerName: customerName.trim(),
+              deliveryCode: deliveryCodeInput.trim(),
               driverNotes,
               customerSignature: signatureData,
               customerPhoto
@@ -3303,6 +3379,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     setPodStop(null);
     setDriverNotes('');
     setCustomerName('');
+    setDeliveryCodeInput('');
     setCustomerPhoto('');
     setPodError('');
     setPhotoError('');
@@ -3872,6 +3949,80 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
             >
               Already have an account? Log in
             </button>
+          )}
+
+          {selectedDriverRouteDetail && (
+            <div className="fixed inset-0 z-[100000] flex items-end justify-center bg-slate-950/60 p-3 sm:items-center sm:p-6">
+              <section
+                className="max-h-[92dvh] w-full max-w-xl space-y-4 overflow-y-auto rounded-3xl bg-white p-4 text-slate-900 shadow-2xl sm:p-6"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="driver-route-detail-title"
+              >
+                <header className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-violet-700">Route stop</p>
+                    <h2 id="driver-route-detail-title" className="mt-1 truncate text-lg font-extrabold">
+                      {selectedDriverRouteDetail.name || selectedDriverRouteDetail.customerName || 'Delivery'}
+                    </h2>
+                    <p className="mt-1 break-words text-xs text-slate-600">
+                      {selectedDriverRouteDetail.address || 'Address not provided'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDriverRouteDetailStopId('')}
+                    className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50"
+                    aria-label="Back to route list"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                </header>
+                <dl className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-3 text-xs">
+                  <div>
+                    <dt className="text-[10px] font-semibold text-slate-500">Status</dt>
+                    <dd className="mt-1 font-bold text-slate-900">
+                      {selectedDriverRouteStatus}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[10px] font-semibold text-slate-500">Route</dt>
+                    <dd className="mt-1 font-bold text-slate-900">
+                      Stop {selectedDriverRouteDetail.routeSequence ?? selectedDriverRouteDetail.routeOrder ?? '—'}
+                    </dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-[10px] font-semibold text-slate-500">Pickup</dt>
+                    <dd className="mt-1 break-words font-semibold text-slate-900">
+                      {selectedDriverRouteDetail.pickupAddress || selectedDriverRouteDetail.pickupLocation || 'Pickup not provided'}
+                    </dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-[10px] font-semibold text-slate-500">Current rider location</dt>
+                    <dd className="mt-1 break-words font-semibold text-slate-900">
+                      {currentUser.isTracking && Number.isFinite(currentUser.lat) && Number.isFinite(currentUser.lng)
+                        ? `${currentUser.lat.toFixed(5)}, ${currentUser.lng.toFixed(5)}${currentUser.locationUpdatedAt ? ` · Updated ${formatRelativeTime(currentUser.locationUpdatedAt, clockNow)}` : ''}`
+                        : 'Location is not currently being shared'}
+                    </dd>
+                  </div>
+                </dl>
+                <button
+                  type="button"
+                  onClick={() => setDriverRouteDetailStopId('')}
+                  className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-extrabold text-white hover:bg-emerald-700"
+                >
+                  View selected address on map
+                </button>
+                <DeliveryChatPanel
+                  key={selectedDriverRouteDetail.id}
+                  deliveryId={selectedDriverRouteDetail.id}
+                  currentUserId={currentUser.id}
+                  request={apiRequest}
+                  autoOpen
+                  conversationTitle="Chat and calls for this ride"
+                />
+              </section>
+            </div>
           )}
 
         </div>
@@ -4978,6 +5129,46 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                               <span>{stop.receiverPhone}</span>
                             </a>
                           )}
+                          {currentUser.role === 'ADMIN' && stop.deliveryVerificationRequired && (
+                            <div className="mt-2 rounded-lg border border-amber-400/30 bg-amber-400/10 p-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[9px] font-bold text-amber-200">Recipient delivery code</span>
+                                {deliveryVerificationCodes[stop.id]?.code && (
+                                  <code className="text-sm font-extrabold tracking-[0.2em] text-white">
+                                    {deliveryVerificationCodes[stop.id].code}
+                                  </code>
+                                )}
+                              </div>
+                              <p className="mt-1 text-[9px] text-amber-100/80">
+                                {deliveryVerificationCodes[stop.id]?.sent
+                                  ? 'Text sent to the recipient. The rider must enter this code before delivery.'
+                                  : 'Send a unique code to the recipient before offering this delivery.'}
+                              </p>
+                              <button
+                                type="button"
+                                disabled={verificationCodeSendingId === stop.id}
+                                onClick={async event => {
+                                  event.stopPropagation();
+                                  try {
+                                    await issueDeliveryVerificationCode(stop.id, {
+                                      resend: deliveryVerificationCodes[stop.id]?.sent === true
+                                    });
+                                    setDeliveryOfferError('');
+                                  } catch (error) {
+                                    console.error('Could not send recipient delivery code:', error);
+                                    setDeliveryOfferError(`Recipient code was not sent: ${error.message}`);
+                                  }
+                                }}
+                                className="mt-1 rounded-md border border-amber-200/30 px-2 py-1 text-[9px] font-bold text-amber-100 hover:bg-amber-100/10 disabled:cursor-wait disabled:opacity-50"
+                              >
+                                {verificationCodeSendingId === stop.id
+                                  ? 'Sending...'
+                                  : deliveryVerificationCodes[stop.id]?.sent
+                                    ? 'Resend code'
+                                    : 'Send code'}
+                              </button>
+                            </div>
+                          )}
                           {(showStopDistances || Number.isInteger(stop.routeSequence)) && (
                             <p className="mt-1 text-[10px] font-semibold text-emerald-300">
                               {stopDistance === null
@@ -5089,6 +5280,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                             setPhotoError('');
                             setPodError('');
                             setSignatureCaptured(false);
+                            setDeliveryCodeInput('');
                             setDriverNotes('');
                             setPodStop(stop);
                           }}
@@ -5139,6 +5331,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           isPreviewSession={isPreviewSession}
           stops={stops}
           drivers={driversList}
+          selectedStopId={selectedStopId}
           now={clockNow}
           mapContent={(
             <div className="relative h-full w-full">
@@ -5159,8 +5352,9 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           profileMenu={profileMenu}
           search={dashboardSearchQuery}
           onSearchChange={setDashboardSearchQuery}
-          onTrackDriver={driverId => {
+          onTrackDriver={(driverId, stopId) => {
             selectDriverToTrack(driverId);
+            setSelectedStopId(stopId || null);
             setActiveAdminView('LIVE_TRACKING');
           }}
           onNavigate={view => {
@@ -5463,11 +5657,19 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   >
                     <ChevronLeft className="h-6 w-6" />
                   </button>
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-violet-100 text-sm font-extrabold text-violet-800" aria-hidden="true">
+                    {(selectedBookingRider?.name || 'R').slice(0, 1).toUpperCase()}
+                  </span>
                   <div className="min-w-0">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-violet-700">Delivery conversation</p>
                     <h2 id="delivery-map-title" className="truncate text-lg font-extrabold">
                       Chat with {selectedBookingRider?.name || 'rider'}
                     </h2>
+                    <p className="truncate text-[10px] text-slate-500">
+                      {[selectedBookingRider?.vehicle || selectedBookingRider?.vehicleType, selectedBookingRider?.zone]
+                        .filter(Boolean)
+                        .join(' · ') || 'Delivery rider'}
+                    </p>
                   </div>
                 </div>
               ) : activeDeliveryBookingStep === 'RIDERS' && selectedBookingRider ? (
@@ -5487,11 +5689,19 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   >
                     <ChevronLeft className="h-6 w-6" />
                   </button>
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-violet-100 text-sm font-extrabold text-violet-800" aria-hidden="true">
+                    {(selectedBookingRider.name || 'R').slice(0, 1).toUpperCase()}
+                  </span>
                   <div className="min-w-0">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-violet-700">Rider tracking</p>
                     <h2 id="delivery-map-title" className="truncate text-lg font-extrabold">
                       {selectedBookingRider.name}
                     </h2>
+                    <p className="truncate text-[10px] text-slate-500">
+                      {[selectedBookingRider.vehicle || selectedBookingRider.vehicleType, selectedBookingRider.zone]
+                        .filter(Boolean)
+                        .join(' · ') || 'Delivery rider'}
+                    </p>
                   </div>
                 </div>
               ) : (
@@ -5515,7 +5725,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     <a
                       href={`tel:${selectedBookingRider.phone}`}
                       aria-label={`Call ${selectedBookingRider.name}`}
-                      className="grid h-10 w-10 place-items-center rounded-full bg-emerald-600 text-white shadow-sm hover:bg-emerald-700"
+                      className="grid h-10 w-10 place-items-center rounded-full border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
                     >
                       <Phone className="h-5 w-5" />
                     </a>
@@ -5607,11 +5817,15 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   <div className="rounded-2xl bg-slate-50 p-3">
                     <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Delivery route</p>
                     <p className="mt-1 text-xs font-semibold text-slate-800">{newStopForm.pickupAddress}</p>
-                    <ol className="mt-1 space-y-1 text-xs font-semibold text-slate-800">
+                    <ol className="mt-2 space-y-2">
                       {deliveryAddresses.map((destination, index) => (
-                        <li key={destination.id}>
-                          {index === 0 ? 'To: ' : `${index + 1}. `}
-                          {destination.address || 'Address not selected'}
+                        <li key={destination.id} className="rounded-xl border border-slate-200 bg-white p-2.5 text-xs">
+                          <p className="font-bold text-slate-700">Drop-off {index + 1}</p>
+                          <p className="mt-1 text-slate-600">Receiver: {destination.name || 'Not provided'}</p>
+                          <p className="text-slate-600">Phone: {destination.receiverPhone || 'Not provided'}</p>
+                          <p className="mt-1 break-words font-semibold text-slate-800">
+                            {destination.address || 'Address not selected'}
+                          </p>
                         </li>
                       ))}
                     </ol>
@@ -5621,7 +5835,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   <button
                     type="button"
                     onClick={openManualDeliveryForm}
-                    className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 sm:order-2"
+                    disabled={creatingDelivery || (deliveryAddresses.length >= MAX_DELIVERY_ADDRESSES
+                      && deliveryAddresses.every(destination =>
+                        destination.address.trim()
+                        && Number.isFinite(destination.lat)
+                        && Number.isFinite(destination.lng)))}
+                    className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:order-2"
                   >
                     Add Stop Manually
                   </button>
@@ -5659,10 +5878,21 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                         <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
                           Drop-off addresses ({deliveryAddresses.length})
                         </p>
-                        <ol className="mt-1 space-y-1">
+                        <ol className="mt-2 space-y-2">
                           {deliveryAddresses.map((destination, index) => (
-                            <li key={destination.id} className="break-words text-sm font-bold text-slate-900">
-                              {index + 1}. {destination.address}
+                            <li key={destination.id} className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                Drop-off {index + 1}
+                              </p>
+                              <p className="mt-1 break-words text-sm font-bold text-slate-900">
+                                {destination.address || 'Address not selected'}
+                              </p>
+                              <p className="mt-1 text-xs text-slate-600">
+                                Receiver: {destination.name || 'Not provided'}
+                              </p>
+                              <p className="text-xs text-slate-600">
+                                Phone: {destination.receiverPhone || 'Not provided'}
+                              </p>
                             </li>
                           ))}
                         </ol>
@@ -5694,7 +5924,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   <button
                     type="button"
                     onClick={openManualDeliveryForm}
-                    className="rounded-xl border border-slate-300 px-3 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    disabled={creatingDelivery || (deliveryAddresses.length >= MAX_DELIVERY_ADDRESSES
+                      && deliveryAddresses.every(destination =>
+                        destination.address.trim()
+                        && Number.isFinite(destination.lat)
+                        && Number.isFinite(destination.lng)))}
+                    className="rounded-xl border border-slate-300 px-3 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Add Stop Manually
                   </button>
@@ -5854,10 +6089,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     currentLocation={null}
                     followDriverLocation={selectedBookingRiderIsLive}
                     drivers={selectedBookingRiderHasLocation ? [selectedBookingRider] : []}
-                    stops={selectedBookingRider.activeDeliveryStops}
+                    stops={selectedBookingRider.allDeliveryStops}
                     now={clockNow}
                     selectedDriverId={selectedBookingRider.id}
-                    selectedStopId={selectedBookingRider.activeDeliveryStops[0]?.id || null}
+                    selectedStopId={selectedBookingRiderMapStopId}
                     onDriverSelect={selectDriverToTrack}
                     onStopSelect={setSelectedStopId}
                   />
@@ -5873,18 +6108,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                 </div>
 
                 <div className="delivery-rider-profile-details">
-                  <div className="flex items-center gap-3">
-                    <div className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-violet-100 text-lg font-extrabold text-violet-800">
-                      {(selectedBookingRider.name || 'R').slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-base font-extrabold text-slate-900">{selectedBookingRider.name}</p>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {[selectedBookingRider.vehicle || selectedBookingRider.vehicleType, selectedBookingRider.zone]
-                          .filter(Boolean)
-                          .join(' · ') || 'Delivery rider'}
-                      </p>
-                    </div>
+                  <div className="flex items-center justify-between gap-3">
                     <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
                       selectedBookingRider.isOutForDelivery
                         ? 'bg-amber-100 text-amber-800'
@@ -5895,6 +6119,9 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                       {selectedBookingRider.isOutForDelivery
                         ? 'On delivery'
                         : selectedBookingRider.isAvailable ? 'Available' : 'Unavailable'}
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {selectedBookingRider.allDeliveryStops?.length || 0} {(selectedBookingRider.allDeliveryStops?.length || 0) === 1 ? 'route' : 'routes'}
                     </span>
                   </div>
 
@@ -5920,19 +6147,32 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     </div>
                   </div>
 
-                  {selectedBookingRider.activeDeliveryStops.length > 0 ? (
+                  {selectedBookingRider.allDeliveryStops.length > 0 ? (
                     <section className="mt-5">
                       <div className="mb-2 flex items-center justify-between gap-3">
-                        <h3 className="text-sm font-extrabold text-slate-900">Delivery route</h3>
+                        <h3 className="text-sm font-extrabold text-slate-900">Ride history</h3>
                         <span className="text-xs font-semibold text-slate-500">
-                          {selectedBookingRider.activeDeliveryCount} active
+                          {selectedBookingRider.allDeliveryStops.length} total
                         </span>
                       </div>
                       <ol className="space-y-2">
-                        {selectedBookingRider.activeDeliveryStops.map((stop, index) => (
-                          <li key={stop.id} className="flex gap-3 rounded-xl bg-slate-50 p-3">
+                        {selectedBookingRider.allDeliveryStops.map((stop, index) => (
+                          <li key={stop.id}>
+                            <button
+                              type="button"
+                              aria-pressed={selectedBookingRiderMapStopId === stop.id}
+                              onClick={() => {
+                                setSelectedBookingRiderRouteStopId(stop.id);
+                                setSelectedStopId(stop.id);
+                              }}
+                              className={`flex w-full gap-3 rounded-xl p-3 text-left ${
+                                selectedBookingRiderMapStopId === stop.id
+                                  ? 'bg-violet-100 ring-1 ring-violet-300'
+                                  : 'bg-slate-50 hover:bg-violet-50'
+                              }`}
+                            >
                             <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-violet-100 text-xs font-extrabold text-violet-800">
-                              {index + 1}
+                              {stop.routeSequence ?? stop.routeOrder ?? index + 1}
                             </span>
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-xs font-bold text-slate-900">
@@ -5945,13 +6185,15 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                                 {String(stop.dispatchStatus || stop.status || 'IN_PROGRESS').replaceAll('_', ' ')}
                               </p>
                             </div>
+                            <MapPin className="h-4 w-4 shrink-0 text-violet-700" aria-hidden="true" />
+                            </button>
                           </li>
                         ))}
                       </ol>
                     </section>
                   ) : (
                     <p className="mt-5 rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-                      No active delivery stops are assigned to this rider.
+                      No rides are assigned to this rider yet.
                     </p>
                   )}
 
@@ -6012,7 +6254,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   <button
                     key={rider.id}
                     type="button"
-                    onClick={() => setSelectedBookingRiderId(rider.id)}
+                    onClick={() => {
+                      setSelectedBookingRiderRouteStopId('');
+                      setSelectedBookingRiderId(rider.id);
+                    }}
                     className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-left hover:border-violet-300 hover:bg-violet-50"
                   >
                     <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-violet-100 font-extrabold text-violet-800">
@@ -6227,86 +6472,64 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                 )}
               </div>
 
-              <div>
-                <label className="block text-slate-400 mb-1 font-semibold">Receiver Name</label>
-                <p className="mb-1 text-[9px] text-slate-500">Shared by all delivery addresses in this trip.</p>
-                <input
-                  type="text"
-                  value={newStopForm.name}
-                  onChange={(e) => setNewStopForm(prev => ({ ...prev, name: e.target.value }))}
-                  placeholder="e.g. Jane Doe"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-slate-400 mb-1 font-semibold">Receiver Phone Number</label>
-                <p className="mb-1 text-[9px] text-slate-500">Shared by all delivery addresses in this trip.</p>
-                <input
-                  type="tel"
-                  autoComplete="tel"
-                  value={newStopForm.receiverPhone}
-                  onChange={(e) => setNewStopForm(prev => ({ ...prev, receiverPhone: e.target.value }))}
-                  placeholder="e.g. +234 801 234 5678"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <section className="space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h4 className="font-semibold text-slate-400">Delivery Addresses</h4>
-                    <p className="mt-0.5 text-[9px] text-slate-500">
-                      Add up to {MAX_DELIVERY_ADDRESSES} drop-offs for one rider trip.
-                    </p>
-                  </div>
-                  <span className="shrink-0 rounded-full bg-slate-800 px-2 py-1 text-[9px] font-bold text-slate-300">
-                    {deliveryAddresses.length}/{MAX_DELIVERY_ADDRESSES}
-                  </span>
+              <section className="space-y-3 rounded-xl border border-slate-700 bg-slate-950 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-semibold text-slate-300">
+                    Address profile {deliveryAddresses.length} of {MAX_DELIVERY_ADDRESSES}
+                  </h4>
                 </div>
-                {deliveryAddresses.map((destination, index) => (
-                  <div key={destination.id} className="space-y-2 rounded-xl border border-slate-700 bg-slate-950 p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor={`business-delivery-destination-${destination.id}`}
-                        className="font-semibold text-slate-300"
-                      >
-                        Address {index + 1}
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => removeDeliveryAddress(destination.id)}
-                        aria-label={`Remove delivery address ${index + 1}`}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[9px] font-bold text-rose-300 hover:bg-rose-500/10"
-                      >
-                        <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                        Remove
-                      </button>
-                    </div>
-                    <AddressAutocomplete
-                      id={`business-delivery-destination-${destination.id}`}
-                      value={destination.address}
-                      onChange={address => updateDeliveryAddress(destination.id, address)}
-                      onSelect={(address, location) =>
-                        updateDeliveryAddress(destination.id, address, location)
-                      }
-                      proximity={{ lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }}
-                      placeholder="Search and select a delivery address"
-                      inputClassName="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={addDeliveryAddress}
-                  disabled={deliveryAddresses.length >= MAX_DELIVERY_ADDRESSES}
-                  className="w-full rounded-xl border border-dashed border-slate-600 px-3 py-2.5 text-[10px] font-bold text-slate-300 hover:border-emerald-400 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Add another address
-                </button>
-                <p className="text-[9px] text-slate-500">
-                  Select a suggestion for every address to save its map location. Receiver details are shared; package fields represent the whole trip. Enter at least one package per address.
-                </p>
+                <div>
+                  <label htmlFor={`business-delivery-recipient-${activeDeliveryAddress.id}`} className="mb-1 block font-semibold text-slate-400">
+                    Receiver Name
+                  </label>
+                  <input
+                    id={`business-delivery-recipient-${activeDeliveryAddress.id}`}
+                    type="text"
+                    value={activeDeliveryAddress.name}
+                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'name', event.target.value)}
+                    placeholder="e.g. Jane Doe"
+                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`business-delivery-phone-${activeDeliveryAddress.id}`} className="mb-1 block font-semibold text-slate-400">
+                    Receiver Phone Number <span className="text-rose-300">(required)</span>
+                  </label>
+                  <input
+                    id={`business-delivery-phone-${activeDeliveryAddress.id}`}
+                    type="tel"
+                    autoComplete="tel"
+                    value={activeDeliveryAddress.receiverPhone}
+                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'receiverPhone', event.target.value)}
+                    placeholder="e.g. +234 801 234 5678"
+                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[9px] text-slate-500">
+                    We text this recipient a unique delivery code after you save the address.
+                  </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor={`business-delivery-destination-${activeDeliveryAddress.id}`}
+                    className="mb-1 block font-semibold text-slate-400"
+                  >
+                    Delivery Address
+                  </label>
+                  <AddressAutocomplete
+                    id={`business-delivery-destination-${activeDeliveryAddress.id}`}
+                    value={activeDeliveryAddress.address}
+                    onChange={address => updateDeliveryAddress(activeDeliveryAddress.id, address)}
+                    onSelect={(address, location) =>
+                      updateDeliveryAddress(activeDeliveryAddress.id, address, location)
+                    }
+                    proximity={{ lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }}
+                    placeholder="Search and select a delivery address"
+                    inputClassName="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[9px] text-slate-500">
+                    Select a suggestion to save its map location. Add another profile from the route confirmation screen.
+                  </p>
+                </div>
               </section>
 
               {currentUser.role === 'ADMIN' && (
@@ -6686,6 +6909,26 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
               <div className="font-bold text-slate-200">{podStop.name}</div>
               <div className="text-[10px] text-slate-400">{podStop.address}</div>
             </div>
+
+            {podStop.deliveryVerificationRequired && (
+              <div>
+                <label htmlFor="delivery-verification-code" className="text-slate-400 font-semibold block mb-1">
+                  Recipient delivery code <span className="text-rose-300">(required)</span>
+                </label>
+                <input
+                  id="delivery-verification-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  required
+                  value={deliveryCodeInput}
+                  onChange={event => setDeliveryCodeInput(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Enter the 6-digit code"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 font-mono tracking-[0.3em] text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
 
             <div>
               <label htmlFor="delivery-customer-name" className="text-slate-400 font-semibold block mb-1">

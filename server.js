@@ -28,6 +28,14 @@ import { riderCanCarryDeliveryRoute } from './server/dispatch-route-capacity.js'
 import { AUTHORIZED_MAP_RIDERS_SQL } from './server/dispatch-map-query.js';
 import { hasActiveRiderAssignment } from './server/dispatch-assignments.js';
 import { PUBLIC_MARKETPLACE_DRIVERS_SQL } from './server/dispatch-marketplace-query.js';
+import {
+  generateDeliveryCode,
+  hashDeliveryCode,
+  hashRecipientPhone,
+  normalizeRecipientPhone,
+  sendDeliveryCodeSms,
+  verifyDeliveryCode
+} from './server/delivery-verification.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
 import {
   createRealtimeEventBus,
@@ -404,12 +412,14 @@ function persistentApiState(request, response, next) {
               ) AS messaging_ready,
 
               to_regclass('public.dispatch_calls') IS NOT NULL AS calls_ready,
+              to_regclass('public.delivery_verification_codes') IS NOT NULL AS delivery_verification_ready,
               to_regclass('public.superadmin_driver_messages') IS NOT NULL AS driver_messages_ready,
               to_regclass('public.business_driver_messages') IS NOT NULL AS business_driver_messages_ready
         `);
         request.dispatchSchemaReady = dispatchSchema.rows[0]?.ready === true;
         request.deliveryMessagingReady = dispatchSchema.rows[0]?.messaging_ready === true;
         request.dispatchCallsReady = dispatchSchema.rows[0]?.calls_ready === true;
+        request.deliveryVerificationReady = dispatchSchema.rows[0]?.delivery_verification_ready === true;
         request.driverMessagesReady = dispatchSchema.rows[0]?.driver_messages_ready === true;
         request.businessDriverMessagesReady = dispatchSchema.rows[0]?.business_driver_messages_ready === true;
         databaseRequestClient = client;
@@ -838,6 +848,13 @@ function cleanText(value, maxLength) {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
 }
 
+function deliveryVerificationSecret() {
+  const secret = process.env.DRIVER_PII_ENCRYPTION_KEY;
+  if (secret) return secret;
+  if (isProduction) throw new Error('Delivery verification is not configured on the server.');
+  return 'local-delivery-verification-secret';
+}
+
 function validCoordinates(lat, lng) {
   return Number.isFinite(lat) && lat >= -90 && lat <= 90
     && Number.isFinite(lng) && lng >= -180 && lng <= 180;
@@ -1018,6 +1035,24 @@ async function syncDispatchDelivery(client, stop) {
       ]);
     }
   }
+}
+
+async function hasCurrentDeliveryVerification(client, stop) {
+  if (!stop.deliveryVerificationRequired) return true;
+  const phone = normalizeRecipientPhone(stop.receiverPhone);
+  if (!phone) return false;
+  const phoneHash = hashRecipientPhone(phone, deliveryVerificationSecret());
+  const { rowCount } = await client.query(`
+    SELECT delivery_id
+    FROM delivery_verification_codes
+    WHERE delivery_id = $1
+      AND recipient_phone_hash = $2
+      AND sent_at IS NOT NULL
+      AND expires_at > NOW()
+      AND verified_at IS NULL
+      AND failed_attempts < 5
+  `, [stop.id, phoneHash]);
+  return rowCount > 0;
 }
 
 async function findRelationalCandidates(
@@ -3311,6 +3346,19 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
       error: 'Select exact pickup and delivery addresses from the map suggestions before finding a rider.'
     });
   }
+  if (stop.deliveryVerificationRequired) {
+    if (!request.deliveryVerificationReady || !databaseRequestClient) {
+      return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
+    }
+    try {
+      if (!await hasCurrentDeliveryVerification(databaseRequestClient, stop)) {
+        return response.status(409).json({ error: 'Send a valid delivery verification code before finding a rider.' });
+      }
+    } catch (error) {
+      console.error('Could not validate delivery verification before rider search:', error);
+      return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
+    }
+  }
 
   const now = Date.now();
   const rawBusinessOrigin = request.body.businessOrigin;
@@ -3583,6 +3631,21 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
     return response.status(400).json({
       error: 'Select exact pickup and delivery addresses from the map suggestions before finding a rider.'
     });
+  }
+  if (routeStops.some(stop => stop.deliveryVerificationRequired)) {
+    if (!request.deliveryVerificationReady || !databaseRequestClient) {
+      return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
+    }
+    try {
+      for (const stop of routeStops) {
+        if (!await hasCurrentDeliveryVerification(databaseRequestClient, stop)) {
+          return response.status(409).json({ error: 'Send valid delivery verification codes for every address before finding a rider.' });
+        }
+      }
+    } catch (error) {
+      console.error('Could not validate route delivery verification before rider search:', error);
+      return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
+    }
   }
 
   const selectedRiderId = request.body.riderId === undefined
@@ -5432,6 +5495,27 @@ app.put('/api/stops', requireUser, async (request, response) => {
       return response.status(403).json({ error: 'A route cannot be assigned outside your fleet.' });
     }
     const previousStop = previousStopsById.get(stop.id);
+    if (previousStop?.deliveryVerificationRequired
+      && dispatchStatusFromStop(previousStop) !== 'DELIVERED'
+      && (stop.status === 'DELIVERED' || stop.dispatchStatus === 'DELIVERED')) {
+      return response.status(409).json({
+        error: 'Use the delivery proof form and enter the recipient code to complete this delivery.'
+      });
+    }
+    const newAdminStop = request.user.role === 'ADMIN' && !previousStop;
+    const receiverPhone = newAdminStop
+      ? normalizeRecipientPhone(stop.receiverPhone)
+      : stop.receiverPhone;
+    if (newAdminStop && !request.deliveryVerificationReady) {
+      return response.status(503).json({
+        error: 'Delivery verification is unavailable until its database migration has been applied.'
+      });
+    }
+    if (newAdminStop && !receiverPhone) {
+      return response.status(400).json({
+        error: 'Enter a valid receiver phone number for every new delivery.'
+      });
+    }
     const requiredVehicleType = cleanText(
       stop.requiredVehicleType ?? previousStop?.requiredVehicleType ?? '',
       32
@@ -5457,6 +5541,8 @@ app.put('/api/stops', requireUser, async (request, response) => {
     );
     const sanitizedStop = {
       ...stop,
+      ...(newAdminStop ? { receiverPhone } : {}),
+      deliveryVerificationRequired: previousStop?.deliveryVerificationRequired === true || newAdminStop,
       requiredVehicleType: requiredVehicleType || null,
       ownerAdminId: request.user.role === 'DRIVER' ? previousStop.ownerAdminId : ownerAdminId
     };
@@ -5942,6 +6028,103 @@ app.patch('/api/stops/:id/pickup', requireUser, async (request, response) => {
   return response.json({ stop });
 });
 
+app.post(
+  '/api/stops/:id/verification-code',
+  requireUser,
+  requireAdmin,
+  rateLimit({ windowMs: 60 * 60 * 1000, limit: 20 }),
+  async (request, response) => {
+    if (!request.dispatchSchemaReady || !request.deliveryVerificationReady) {
+      return response.status(503).json({ error: 'Delivery verification is unavailable until database migrations are applied.' });
+    }
+    const stop = store.stops.find(item =>
+      item.id === request.params.id && item.ownerAdminId === request.user.id
+    );
+    if (!stop) return response.status(404).json({ error: 'Delivery not found in your business.' });
+    if (!stop.deliveryVerificationRequired) {
+      return response.status(409).json({ error: 'This delivery does not require a verification code.' });
+    }
+    if (['DELIVERED', 'FAILED', 'CANCELLED'].includes(dispatchStatusFromStop(stop))) {
+      return response.status(409).json({ error: 'A verification code cannot be issued for a completed or cancelled delivery.' });
+    }
+    const phone = normalizeRecipientPhone(stop.receiverPhone);
+    if (!phone) {
+      return response.status(400).json({ error: 'Enter a valid recipient phone number before sending a code.' });
+    }
+    const client = databaseRequestClient;
+    if (!client) return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
+
+    try {
+      const secret = deliveryVerificationSecret();
+      const phoneHash = hashRecipientPhone(phone, secret);
+      const { rows } = await client.query(`
+        SELECT code_hash, recipient_phone_hash, expires_at, sent_at,
+          failed_attempts, send_count, last_sent_at, verified_at, created_at
+        FROM delivery_verification_codes
+        WHERE delivery_id = $1
+        FOR UPDATE
+      `, [stop.id]);
+      const existing = rows[0];
+      if (existing?.verified_at) {
+        return response.status(409).json({ error: 'This delivery code has already been used.' });
+      }
+      if (existing?.sent_at
+        && existing.recipient_phone_hash === phoneHash
+        && new Date(existing.expires_at).getTime() > Date.now()
+        && request.body?.resend !== true) {
+        return response.json({ sent: true, alreadySent: true });
+      }
+
+      const now = Date.now();
+      const windowStart = existing?.last_sent_at || existing?.created_at;
+      const elapsedSinceSend = windowStart ? now - new Date(windowStart).getTime() : Infinity;
+      if (existing && elapsedSinceSend < 60_000 && existing.last_sent_at) {
+        return response.status(429).json({ error: 'Wait one minute before resending this delivery code.' });
+      }
+      if (existing && elapsedSinceSend < 60 * 60 * 1000 && Number(existing.send_count) >= 5) {
+        return response.status(429).json({ error: 'This delivery code has reached its resend limit. Try again later.' });
+      }
+
+      const code = generateDeliveryCode();
+      const codeHash = hashDeliveryCode(stop.id, code, secret);
+      const sendCount = existing && elapsedSinceSend < 60 * 60 * 1000
+        ? Number(existing.send_count) + 1
+        : 1;
+      await client.query(`
+        INSERT INTO delivery_verification_codes
+          (delivery_id, code_hash, recipient_phone_hash, expires_at, sent_at,
+           failed_attempts, send_count, last_sent_at, verified_at)
+        VALUES ($1, $2, $3, NOW() + INTERVAL '7 days', NULL, 0, $4, NULL, NULL)
+        ON CONFLICT (delivery_id) DO UPDATE SET
+          code_hash = EXCLUDED.code_hash,
+          recipient_phone_hash = EXCLUDED.recipient_phone_hash,
+          expires_at = EXCLUDED.expires_at,
+          sent_at = NULL,
+          failed_attempts = 0,
+          send_count = $4,
+          verified_at = NULL
+      `, [stop.id, codeHash, phoneHash, sendCount]);
+
+      try {
+        await sendDeliveryCodeSms({ phone, code });
+      } catch (error) {
+        console.error('Could not send delivery verification SMS:', error.message);
+        return response.status(503).json({ error: error.message || 'The delivery code could not be sent by SMS.' });
+      }
+
+      await client.query(`
+        UPDATE delivery_verification_codes
+        SET sent_at = NOW(), last_sent_at = NOW()
+        WHERE delivery_id = $1 AND code_hash = $2
+      `, [stop.id, codeHash]);
+      return response.status(201).json({ sent: true, code });
+    } catch (error) {
+      console.error('Could not issue delivery verification code:', error);
+      return response.status(503).json({ error: 'The delivery code could not be issued right now.' });
+    }
+  }
+);
+
 app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
   if (request.user.role !== 'DRIVER') {
     return response.status(403).json({ error: 'Only the assigned rider can submit delivery proof.' });
@@ -5955,6 +6138,13 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
   if (!stop) return response.status(404).json({ error: 'This delivery is not assigned to you.' });
   if (stop.dispatchStatus !== 'HEADING_TO_DESTINATION') {
     return response.status(409).json({ error: 'Confirm package pickup before submitting delivery proof.' });
+  }
+  if (stop.deliveryVerificationRequired && !request.deliveryVerificationReady) {
+    return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
+  }
+  const deliveryCode = cleanText(request.body.deliveryCode, 6);
+  if (stop.deliveryVerificationRequired && !/^\d{6}$/.test(deliveryCode)) {
+    return response.status(400).json({ error: 'Enter the six-digit recipient delivery code.' });
   }
   const customerName = cleanText(request.body.customerName, 120);
   const driverNotes = cleanText(request.body.driverNotes, 1000);
@@ -5983,6 +6173,42 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
   let routeSequenceWarning = '';
   try {
     await databaseRequestClient.query('SAVEPOINT dispatch_delivery_proof');
+    if (stop.deliveryVerificationRequired) {
+      const { rows: codeRows } = await databaseRequestClient.query(`
+        SELECT code_hash, recipient_phone_hash, expires_at, sent_at,
+          failed_attempts, verified_at
+        FROM delivery_verification_codes
+        WHERE delivery_id = $1
+        FOR UPDATE
+      `, [stop.id]);
+      const verification = codeRows[0];
+      const phone = normalizeRecipientPhone(stop.receiverPhone);
+      if (!verification?.sent_at
+        || verification.verified_at
+        || new Date(verification.expires_at).getTime() <= Date.now()
+        || !phone
+        || verification.recipient_phone_hash !== hashRecipientPhone(phone, deliveryVerificationSecret())) {
+        await databaseRequestClient.query('ROLLBACK TO SAVEPOINT dispatch_delivery_proof');
+        return response.status(409).json({ error: 'A current recipient delivery code must be sent before delivery can be confirmed.' });
+      }
+      if (Number(verification.failed_attempts) >= 5) {
+        await databaseRequestClient.query('ROLLBACK TO SAVEPOINT dispatch_delivery_proof');
+        return response.status(429).json({ error: 'Too many incorrect code attempts. Ask the business to resend the delivery code.' });
+      }
+      if (!verifyDeliveryCode(stop.id, deliveryCode, verification.code_hash, deliveryVerificationSecret())) {
+        await databaseRequestClient.query(`
+          UPDATE delivery_verification_codes
+          SET failed_attempts = failed_attempts + 1
+          WHERE delivery_id = $1 AND failed_attempts < 5
+        `, [stop.id]);
+        return response.status(400).json({ error: 'The recipient delivery code is incorrect.' });
+      }
+      await databaseRequestClient.query(`
+        UPDATE delivery_verification_codes
+        SET verified_at = NOW()
+        WHERE delivery_id = $1 AND verified_at IS NULL
+      `, [stop.id]);
+    }
     const { rows: assignmentRows } = await databaseRequestClient.query(`
       SELECT assignment_id
       FROM delivery_assignments

@@ -329,6 +329,468 @@
   padding: 18px;
 }
 
+.admin-history-panel {
+  width: 100%;
+}
+
+.admin-history-back-button,
+.admin-history-back-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: #4b5563;
+  cursor: pointer;
+  font: inherit;
+}
+
+.admin-history-back-button {
+  margin: 0 0 8px -6px;
+  padding: 6px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-history-back-button:hover,
+.admin-history-back-icon:hover {
+  color: #1d4ed8;
+}
+
+.admin-history-back-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.admin-history-profile-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0 14px;
+}
+
+.admin-history-profile-avatar {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #e0e7ff;
+  border-radius: 50%;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.admin-history-profile-copy,
+.admin-tracking-rider-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.admin-history-profile-copy h2,
+.admin-tracking-rider-copy strong {
+  overflow: hidden;
+  margin: 0;
+  color: #111827;
+  font-size: 14px;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-history-profile-copy p,
+.admin-tracking-rider-copy small {
+  overflow: hidden;
+  margin: 0;
+  color: #6b7280;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-history-call-button {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #e5e7eb;
+  border-radius: 50%;
+  background: #f9fafb;
+  color: #374151;
+}
+
+.admin-history-call-button:hover {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.admin-history-heading {
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.admin-history-heading .admin-table-search {
+  width: min(250px, 42%);
+}
+
+.admin-map-page-heading {
+  align-items: flex-start;
+}
+
+.admin-live-indicator {
+  max-width: 46%;
+  text-align: center;
+}
+
+.admin-history-profile-heading {
+  flex-wrap: wrap;
+}
+
+.admin-history-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+
+.admin-history-tabs button {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 9px;
+  background: #f9fafb;
+  color: #6b7280;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-history-tabs button[aria-pressed="true"] {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.admin-history-tabs button span {
+  display: grid;
+  min-width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 20px;
+  background: #fff;
+  font-size: 9px;
+}
+
+.admin-history-list {
+  display: grid;
+  gap: 9px;
+  margin-top: 12px;
+}
+
+.admin-history-card {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 11px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 13px;
+  text-align: left;
+}
+
+.admin-history-card:hover,
+.admin-history-card:focus-visible {
+  border-color: #93c5fd;
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(59 130 246 / 10%);
+}
+
+.admin-history-card-heading,
+.admin-history-card-heading > span:first-child,
+.admin-history-card-footer,
+.admin-history-card-footer > span,
+.admin-history-route > span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.admin-history-card-heading {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admin-history-card-heading > span:first-child {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.admin-history-card-heading strong {
+  overflow: hidden;
+  max-width: 100%;
+  color: #111827;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-history-card-heading small {
+  color: #9ca3af;
+  font-size: 9px;
+}
+
+.admin-history-route {
+  display: grid;
+  gap: 7px;
+}
+
+.admin-history-route > span,
+.admin-history-card-footer > span {
+  gap: 6px;
+  color: #4b5563;
+  font-size: 10px;
+}
+
+.admin-history-route svg,
+.admin-history-card-footer svg {
+  flex: 0 0 auto;
+  color: #6b7280;
+}
+
+.admin-history-route > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-history-card-footer {
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid #f3f4f6;
+  padding-top: 9px;
+}
+
+.admin-history-card-footer > span:last-child {
+  flex: 0 0 auto;
+  color: #9ca3af;
+  font-size: 9px;
+}
+
+.admin-history-empty {
+  padding: 30px 12px;
+  color: #6b7280;
+  font-size: 11px;
+  text-align: center;
+}
+
+.admin-recent-panel {
+  width: 100%;
+}
+
+.admin-recent-groups {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.admin-rider-group {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.admin-rider-group-heading {
+  padding: 11px 12px;
+}
+
+.admin-rider-group-heading > button,
+.admin-history-rider-button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+  text-align: left;
+}
+
+.admin-rider-group-heading > button > span:nth-child(2),
+.admin-history-rider-button > span:nth-child(2) {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.admin-rider-group-heading strong,
+.admin-history-rider-button strong,
+.admin-history-unassigned-heading strong {
+  color: #111827;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.admin-rider-group-heading small,
+.admin-history-rider-button small {
+  color: #6b7280;
+  font-size: 9px;
+}
+
+.admin-rider-group .admin-driver-avatar {
+  width: 32px;
+  height: 32px;
+}
+
+.admin-recent-ride {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 0;
+  border-top: 1px solid #f3f4f6;
+  background: #fff;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 10px 12px;
+  text-align: left;
+}
+
+.admin-recent-ride:hover {
+  background: #f9fafb;
+}
+
+.admin-recent-ride > span:first-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.admin-recent-ride strong {
+  overflow: hidden;
+  color: #374151;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-recent-ride small {
+  overflow: hidden;
+  color: #9ca3af;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-history-rider-button {
+  padding: 10px 12px;
+}
+
+.admin-history-rider-button:hover {
+  background: #f9fafb;
+}
+
+.admin-history-rider-button .admin-panel-count {
+  flex: 0 0 auto;
+}
+
+.admin-history-unassigned-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+
+.admin-history-unassigned-heading span {
+  color: #6b7280;
+  font-size: 10px;
+}
+
+.admin-history-more-rides {
+  margin: 0;
+  border-top: 1px solid #f3f4f6;
+  color: #6b7280;
+  font-size: 9px;
+  padding: 8px 12px;
+}
+
+.admin-rider-location {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 12px 0 0;
+  color: #4b5563;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.admin-rider-location svg {
+  flex: 0 0 auto;
+  color: #2563eb;
+}
+
+.admin-tracking-details {
+  flex: 0 0 auto;
+}
+
+.admin-tracking-details-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 14px 0;
+}
+
+.admin-tracking-details-list > div {
+  min-width: 0;
+}
+
+.admin-tracking-details-list dt {
+  color: #9ca3af;
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.admin-tracking-details-list dd {
+  overflow-wrap: anywhere;
+  margin: 4px 0 0;
+  color: #374151;
+  font-size: 10px;
+  font-weight: 600;
+}
+
 .admin-panel-heading {
   min-height: 31px;
   justify-content: space-between;
@@ -677,6 +1139,16 @@
   color: #047857;
 }
 
+.status-delivered {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.status-on-the-way {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
 .status-failed {
   background: #fef2f2;
   color: #b91c1c;
@@ -901,6 +1373,34 @@
   gap: 16px;
 }
 
+.admin-map-page-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-map-page-title > div {
+  min-width: 0;
+}
+
+.admin-tracking-rider-summary {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.admin-tracking-rider-summary .admin-history-profile-avatar {
+  width: 42px;
+  height: 42px;
+  font-size: 15px;
+}
+
 .admin-live-indicator {
   display: inline-flex;
   align-items: center;
@@ -1044,6 +1544,17 @@
   color: #059669;
   font-size: 10px;
   font-weight: 650;
+}
+
+.admin-delivery-actions {
+  margin: 12px 0;
+}
+
+.admin-delivery-actions .admin-primary-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
 }
 
 .admin-mobile-menu-button {
@@ -1578,6 +2089,14 @@
     width: 100%;
   }
 
+  .admin-history-heading .admin-table-search {
+    width: 100%;
+  }
+
+  .admin-tracking-details-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .admin-table-search {
     flex: 1;
   }
@@ -1613,6 +2132,20 @@
   .admin-table-footer {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .admin-history-card {
+    padding: 11px;
+  }
+
+  .admin-history-card-heading strong {
+    font-size: 11px;
+  }
+
+  .admin-delivery-dialog {
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+    padding: 15px;
   }
 }
 

@@ -64,6 +64,12 @@ export const migrations = [
     tables: [],
     columns: [],
     verifySchema: false
+  },
+  {
+    id: '20261127_03',
+    file: '20261127_03_delivery_verification_codes.sql',
+    tables: ['delivery_verification_codes'],
+    columns: []
   }
 ];
 

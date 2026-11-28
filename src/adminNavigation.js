@@ -14,7 +14,7 @@ import {
 
 export const ADMIN_NAV_ITEMS = [
   { id: 'OVERVIEW', label: 'Overview', icon: LayoutDashboard },
-  { id: 'DELIVERIES', label: 'Deliveries', icon: Package },
+  { id: 'DELIVERIES', label: 'History', icon: Package },
   { id: 'ROUTES', label: 'Route Planner', icon: Route },
   { id: 'LIVE_TRACKING', label: 'Live Tracking', icon: Radio },
   { id: 'DRIVERS', label: 'Drivers', icon: Users },
