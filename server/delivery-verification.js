@@ -132,7 +132,22 @@ export async function sendDeliveryCodeSms(
   );
 
   if (!result.ok) {
-    const error = new Error(`The SMS provider rejected the delivery code (HTTP ${result.status}).`);
+    const responseText = await result.text();
+    let providerError;
+    try {
+      providerError = JSON.parse(responseText);
+    } catch (parseError) {
+      if (!(parseError instanceof SyntaxError)) throw parseError;
+    }
+    const providerCode = Number.isInteger(providerError?.code)
+      ? ` Twilio error ${providerError.code}`
+      : '';
+    const providerMessage = typeof providerError?.message === 'string'
+      ? `: ${providerError.message.trim().slice(0, 240)}`
+      : '';
+    const error = new Error(
+      `The SMS provider rejected the delivery code (HTTP ${result.status}).${providerCode}${providerMessage}`
+    );
     error.status = 503;
     throw error;
   }

@@ -95,10 +95,19 @@ describe('delivery verification helpers', () => {
             TWILIO_API_SECRET: 'secret',
             TWILIO_FROM_NUMBER: '+14155552671'
           },
-          fetchImpl: async () => ({ ok: false, status: 400 })
+          fetchImpl: async () => ({
+            ok: false,
+            status: 400,
+            text: async () => JSON.stringify({
+              code: 21608,
+              message: 'The number is unverified.'
+            })
+          })
         }
       ),
-      error => error.status === 503 && /SMS provider rejected/.test(error.message)
+      error => error.status === 503
+        && /SMS provider rejected/.test(error.message)
+        && /Twilio error 21608: The number is unverified\./.test(error.message)
     );
   });
 
