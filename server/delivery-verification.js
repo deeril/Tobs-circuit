@@ -10,7 +10,11 @@ export function normalizeRecipientPhone(value) {
 }
 
 export function generateDeliveryCode() {
-  return String(crypto.randomInt(100_000, 1_000_000));
+  return String(crypto.randomInt(0, 10_000)).padStart(4, '0');
+}
+
+export function getDeliveryCodeLength(stop) {
+  return Number(stop?.deliveryVerificationCodeLength) === 4 ? 4 : 6;
 }
 
 export function hashDeliveryCode(deliveryId, code, secret) {
@@ -25,8 +29,10 @@ export function hashRecipientPhone(phone, secret) {
     .digest('hex');
 }
 
-export function verifyDeliveryCode(deliveryId, code, codeHash, secret) {
-  if (typeof code !== 'string' || !/^\d{6}$/.test(code)
+export function verifyDeliveryCode(deliveryId, code, codeHash, secret, codeLength = 4) {
+  if (![4, 6].includes(codeLength)
+    || typeof code !== 'string'
+    || !new RegExp(`^\\d{${codeLength}}$`).test(code)
     || typeof codeHash !== 'string' || !/^[a-f0-9]{64}$/i.test(codeHash)) {
     return false;
   }

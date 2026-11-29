@@ -4,6 +4,7 @@ import {
   generateDeliveryCode,
   decryptDeliveryCode,
   encryptDeliveryCode,
+  getDeliveryCodeLength,
   getDeliveryCodeIssueState,
   hashDeliveryCode,
   hashRecipientPhone,
@@ -20,23 +21,34 @@ describe('delivery verification helpers', () => {
     assert.equal(normalizeRecipientPhone('not a phone number'), null);
   });
 
-  it('generates six-digit codes and verifies keyed hashes', () => {
+  it('generates four-digit codes and verifies keyed hashes', () => {
     const deliveryId = 'delivery-1';
     const code = generateDeliveryCode();
     const secret = 'test-secret';
     const codeHash = hashDeliveryCode(deliveryId, code, secret);
+    const wrongCode = `${String((Number(code) + 1) % 10_000).padStart(4, '0')}`;
 
-    assert.match(code, /^\d{6}$/);
+    assert.match(code, /^\d{4}$/);
     assert.equal(verifyDeliveryCode(deliveryId, code, codeHash, secret), true);
-    assert.equal(verifyDeliveryCode(deliveryId, '000000', codeHash, secret), false);
+    assert.equal(verifyDeliveryCode(deliveryId, wrongCode, codeHash, secret), false);
     assert.equal(verifyDeliveryCode('other-delivery', code, codeHash, secret), false);
     assert.match(hashRecipientPhone('+2348012345678', secret), /^[a-f0-9]{64}$/);
   });
 
-  it('encrypts codes so they can be retrieved only with the same delivery and key', () => {
-    const encrypted = encryptDeliveryCode('delivery-1', '123456', 'test-secret');
+  it('continues to verify existing six-digit codes using the saved delivery length', () => {
+    const code = '123456';
+    const codeHash = hashDeliveryCode('legacy-delivery', code, 'test-secret');
 
-    assert.equal(decryptDeliveryCode('delivery-1', encrypted, 'test-secret'), '123456');
+    assert.equal(getDeliveryCodeLength({ deliveryVerificationCodeLength: 4 }), 4);
+    assert.equal(getDeliveryCodeLength({}), 6);
+    assert.equal(verifyDeliveryCode('legacy-delivery', code, codeHash, 'test-secret', 6), true);
+    assert.equal(verifyDeliveryCode('legacy-delivery', code, codeHash, 'test-secret'), false);
+  });
+
+  it('encrypts codes so they can be retrieved only with the same delivery and key', () => {
+    const encrypted = encryptDeliveryCode('delivery-1', '1234', 'test-secret');
+
+    assert.equal(decryptDeliveryCode('delivery-1', encrypted, 'test-secret'), '1234');
     assert.throws(() => decryptDeliveryCode('delivery-2', encrypted, 'test-secret'));
     assert.throws(() => decryptDeliveryCode('delivery-1', encrypted, 'other-secret'));
   });

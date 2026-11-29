@@ -1167,6 +1167,8 @@ const [authError, setAuthError] = useState('');
   const [deliveryCodeInput, setDeliveryCodeInput] = useState('');
   const [verificationCodeIssuingId, setVerificationCodeIssuingId] = useState('');
   const [deliveryCodeCopiedId, setDeliveryCodeCopiedId] = useState('');
+  const podDeliveryCodeLength = Number(podStop?.deliveryVerificationCodeLength) === 4 ? 4 : null;
+  const podDeliveryCodeMaxLength = podDeliveryCodeLength || 6;
   const [newStopForm, setNewStopForm] = useState({
     pickupAddress: '',
     pickupLat: null,
@@ -2607,7 +2609,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     setVerificationCodeIssuingId(stopId);
     try {
       const result = isPreviewSession
-        ? { issued: true, code: '123456' }
+        ? { issued: true, code: '1234' }
         : await apiRequest(`/api/stops/${encodeURIComponent(stopId)}/verification-code`, {
           method: 'POST',
           body: JSON.stringify({})
@@ -2698,7 +2700,8 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       deliveryDeadlineAt,
       status: 'PENDING',
       assignedDriverId: findRider ? '' : newStopForm.assignedDriverId,
-      deliveryVerificationRequired: true
+      deliveryVerificationRequired: true,
+      deliveryVerificationCodeLength: 4
     }));
     if (!findRider && !stopPayloads[0].assignedDriverId) {
       setDeliveryOfferError('Choose an existing route assignment or select “Save & Find Riders”.');
@@ -2727,7 +2730,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         for (const stop of stopPayloads) {
           setDeliveryVerificationCodes(previous => ({
             ...previous,
-            [stop.id]: { issued: true, code: '123456' }
+            [stop.id]: { issued: true, code: '1234' }
           }));
         }
         if (findRider) {
@@ -3346,8 +3349,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       return;
     }
     if (podStop.deliveryVerificationRequired
-      && !/^\d{6}$/.test(deliveryCodeInput.trim())) {
-      setPodError('Enter the six-digit recipient delivery code.');
+      && !(podDeliveryCodeLength
+        ? /^\d{4}$/.test(deliveryCodeInput.trim())
+        : /^(?:\d{4}|\d{6})$/.test(deliveryCodeInput.trim()))) {
+      setPodError(podDeliveryCodeLength
+        ? 'Enter the four-digit recipient delivery code.'
+        : 'Enter the four-digit code or a six-digit code for an older delivery.');
       return;
     }
     if (isPreviewSession && podStop.deliveryVerificationRequired
@@ -7096,11 +7103,15 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
-                  maxLength={6}
+                  maxLength={podDeliveryCodeMaxLength}
                   required
                   value={deliveryCodeInput}
-                  onChange={event => setDeliveryCodeInput(event.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="Enter the 6-digit code"
+                  onChange={event => setDeliveryCodeInput(
+                    event.target.value.replace(/\D/g, '').slice(0, podDeliveryCodeMaxLength)
+                  )}
+                  placeholder={podDeliveryCodeLength
+                    ? 'Enter the 4-digit code'
+                    : 'Enter 4 digits (6 for older deliveries)'}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 font-mono tracking-[0.3em] text-slate-200 focus:outline-none focus:border-emerald-500"
                 />
               </div>

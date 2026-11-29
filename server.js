@@ -33,6 +33,7 @@ import {
   decryptDeliveryCode,
   encryptDeliveryCode,
   generateDeliveryCode,
+  getDeliveryCodeLength,
   getDeliveryCodeIssueState,
   hashDeliveryCode,
   hashRecipientPhone,
@@ -5594,17 +5595,20 @@ app.put('/api/stops', requireUser, async (request, response) => {
       ...stop,
       ...(newAdminStop ? { receiverPhone } : {}),
       deliveryVerificationRequired: previousStop?.deliveryVerificationRequired === true || newAdminStop,
+      ...(newAdminStop ? { deliveryVerificationCodeLength: 4 } : {}),
       requiredVehicleType: requiredVehicleType || null,
       ownerAdminId: request.user.role === 'DRIVER' ? previousStop.ownerAdminId : ownerAdminId
     };
     for (const field of [
       'lastAssignedDriverId',
       'historicalRiderLinkedAt',
-      'historicalRiderLinkedBy'
+      'historicalRiderLinkedBy',
+      'deliveryVerificationCodeLength'
     ]) {
       if (previousStop && Object.hasOwn(previousStop, field)) sanitizedStop[field] = previousStop[field];
       else delete sanitizedStop[field];
     }
+    if (newAdminStop) sanitizedStop.deliveryVerificationCodeLength = 4;
     if (previousStop) {
       for (const field of [
         'routeSequence', 'routeOrder', 'routePlanId', 'routeSequenceStatus',
@@ -6158,6 +6162,8 @@ app.post(
         return response.status(503).json({ error: 'The delivery code could not be generated right now.' });
       }
 
+      stop.deliveryVerificationCodeLength = 4;
+      writeStore();
       return response.status(201).json({ issued: true, code });
     } catch (error) {
       console.error('Could not issue delivery verification code:', error);
@@ -6217,8 +6223,9 @@ app.get(
         return response.status(409).json({ error: 'This code was generated before secure code display was enabled. Generate a new code for this delivery.' });
       }
       const code = decryptDeliveryCode(stop.id, verification, secret);
-      if (!/^\d{6}$/.test(code)
-        || !verifyDeliveryCode(stop.id, code, verification.code_hash, secret)) {
+      const codeLength = getDeliveryCodeLength(stop);
+      if (!new RegExp(`^\\d{${codeLength}}$`).test(code)
+        || !verifyDeliveryCode(stop.id, code, verification.code_hash, secret, codeLength)) {
         throw new Error('Stored delivery verification code failed its integrity check.');
       }
       return response.json({ issued: true, code });
@@ -6246,9 +6253,13 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
   if (stop.deliveryVerificationRequired && !request.deliveryVerificationReady) {
     return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
   }
-  const deliveryCode = cleanText(request.body.deliveryCode, 6);
-  if (stop.deliveryVerificationRequired && !/^\d{6}$/.test(deliveryCode)) {
-    return response.status(400).json({ error: 'Enter the six-digit recipient delivery code.' });
+  const deliveryCodeLength = getDeliveryCodeLength(stop);
+  const deliveryCode = cleanText(request.body.deliveryCode, deliveryCodeLength);
+  if (stop.deliveryVerificationRequired
+    && !new RegExp(`^\\d{${deliveryCodeLength}}$`).test(deliveryCode)) {
+    return response.status(400).json({
+      error: `Enter the ${deliveryCodeLength}-digit recipient delivery code.`
+    });
   }
   const customerName = cleanText(request.body.customerName, 120);
   const driverNotes = cleanText(request.body.driverNotes, 1000);
@@ -6299,7 +6310,13 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
         await databaseRequestClient.query('ROLLBACK TO SAVEPOINT dispatch_delivery_proof');
         return response.status(429).json({ error: 'Too many incorrect code attempts. Ask the business to generate a new delivery code.' });
       }
-      if (!verifyDeliveryCode(stop.id, deliveryCode, verification.code_hash, deliveryVerificationSecret())) {
+      if (!verifyDeliveryCode(
+        stop.id,
+        deliveryCode,
+        verification.code_hash,
+        deliveryVerificationSecret(),
+        deliveryCodeLength
+      )) {
         await databaseRequestClient.query(`
           UPDATE delivery_verification_codes
           SET failed_attempts = failed_attempts + 1
