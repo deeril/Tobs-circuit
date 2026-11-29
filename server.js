@@ -30,10 +30,11 @@ import { hasActiveRiderAssignment } from './server/dispatch-assignments.js';
 import { PUBLIC_MARKETPLACE_DRIVERS_SQL } from './server/dispatch-marketplace-query.js';
 import {
   generateDeliveryCode,
+  getDeliveryCodeSendState,
   hashDeliveryCode,
   hashRecipientPhone,
   normalizeRecipientPhone,
-  sendDeliveryCodeSms,
+  persistAndSendDeliveryCode,
   verifyDeliveryCode
 } from './server/delivery-verification.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
@@ -6055,6 +6056,10 @@ app.post(
     if (!client) return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
 
     try {
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [stop.id]
+      );
       const secret = deliveryVerificationSecret();
       const phoneHash = hashRecipientPhone(phone, secret);
       const { rows } = await client.query(`
@@ -6075,48 +6080,32 @@ app.post(
         return response.json({ sent: true, alreadySent: true });
       }
 
-      const now = Date.now();
-      const windowStart = existing?.last_sent_at || existing?.created_at;
-      const elapsedSinceSend = windowStart ? now - new Date(windowStart).getTime() : Infinity;
-      if (existing && elapsedSinceSend < 60_000 && existing.last_sent_at) {
+      const sendState = getDeliveryCodeSendState(existing);
+      if (sendState.cooldown) {
         return response.status(429).json({ error: 'Wait one minute before resending this delivery code.' });
       }
-      if (existing && elapsedSinceSend < 60 * 60 * 1000 && Number(existing.send_count) >= 5) {
+      if (sendState.limitReached) {
         return response.status(429).json({ error: 'This delivery code has reached its resend limit. Try again later.' });
       }
 
       const code = generateDeliveryCode();
       const codeHash = hashDeliveryCode(stop.id, code, secret);
-      const sendCount = existing && elapsedSinceSend < 60 * 60 * 1000
-        ? Number(existing.send_count) + 1
-        : 1;
-      await client.query(`
-        INSERT INTO delivery_verification_codes
-          (delivery_id, code_hash, recipient_phone_hash, expires_at, sent_at,
-           failed_attempts, send_count, last_sent_at, verified_at)
-        VALUES ($1, $2, $3, NOW() + INTERVAL '7 days', NULL, 0, $4, NULL, NULL)
-        ON CONFLICT (delivery_id) DO UPDATE SET
-          code_hash = EXCLUDED.code_hash,
-          recipient_phone_hash = EXCLUDED.recipient_phone_hash,
-          expires_at = EXCLUDED.expires_at,
-          sent_at = NULL,
-          failed_attempts = 0,
-          send_count = $4,
-          verified_at = NULL
-      `, [stop.id, codeHash, phoneHash, sendCount]);
-
+      const sendCount = sendState.nextSendCount;
       try {
-        await sendDeliveryCodeSms({ phone, code });
+        await persistAndSendDeliveryCode({
+          client,
+          deliveryId: stop.id,
+          codeHash,
+          phoneHash,
+          sendCount,
+          phone,
+          code
+        });
       } catch (error) {
-        console.error('Could not send delivery verification SMS:', error.message);
+        console.error('Could not send delivery verification SMS:', error);
         return response.status(503).json({ error: error.message || 'The delivery code could not be sent by SMS.' });
       }
 
-      await client.query(`
-        UPDATE delivery_verification_codes
-        SET sent_at = NOW(), last_sent_at = NOW()
-        WHERE delivery_id = $1 AND code_hash = $2
-      `, [stop.id, codeHash]);
       return response.status(201).json({ sent: true, code });
     } catch (error) {
       console.error('Could not issue delivery verification code:', error);

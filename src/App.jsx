@@ -2794,9 +2794,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     } catch (error) {
       console.error(savedStops ? 'Delivery saved, but rider offers could not be sent:' : 'Could not create the delivery:', error);
       if (savedStops) {
+        const errorMessage = error.message.trim().replace(/\.+$/, '');
         const savedDeliveryError = findRider
-          ? `Delivery saved, but recipient code or rider search could not be completed: ${error.message}. Retry from Unassigned Stops.`
-          : `Delivery saved, but the recipient code could not be sent: ${error.message}. Retry from Unassigned Stops.`;
+          ? `Delivery saved, but recipient code or rider search could not be completed: ${errorMessage}. Retry from Unassigned Stops.`
+          : `Delivery saved, but the recipient code could not be sent: ${errorMessage}. Retry from Unassigned Stops.`;
         setDeliveryOfferError(savedDeliveryError);
         setDeliverySearchFeedback({
           stopId: stopPayloads[0].id,

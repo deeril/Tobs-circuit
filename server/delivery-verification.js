@@ -34,6 +34,67 @@ export function verifyDeliveryCode(deliveryId, code, codeHash, secret) {
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(codeHash));
 }
 
+export function getDeliveryCodeSendState(existing, now = Date.now()) {
+  const windowStart = existing?.last_sent_at || existing?.created_at;
+  const elapsedSinceSend = windowStart
+    ? now - new Date(windowStart).getTime()
+    : Infinity;
+  const sendCount = Number(existing?.send_count) || 0;
+  const successfulSendCount = Math.max(
+    0,
+    sendCount - (existing && !existing.sent_at ? 1 : 0)
+  );
+  const withinWindow = elapsedSinceSend < 60 * 60 * 1000;
+
+  return {
+    cooldown: Boolean(existing?.last_sent_at) && elapsedSinceSend < 60_000,
+    limitReached: Boolean(existing) && withinWindow && successfulSendCount >= 5,
+    nextSendCount: withinWindow ? successfulSendCount + 1 : 1
+  };
+}
+
+export async function persistAndSendDeliveryCode(
+  { client, deliveryId, codeHash, phoneHash, sendCount, phone, code },
+  { sendSms = sendDeliveryCodeSms } = {}
+) {
+  await client.query('SAVEPOINT delivery_code_issue');
+  try {
+    await client.query(`
+      INSERT INTO delivery_verification_codes
+        (delivery_id, code_hash, recipient_phone_hash, expires_at, sent_at,
+         failed_attempts, send_count, last_sent_at, verified_at)
+      VALUES ($1, $2, $3, NOW() + INTERVAL '7 days', NULL, 0, $4, NULL, NULL)
+      ON CONFLICT (delivery_id) DO UPDATE SET
+        code_hash = EXCLUDED.code_hash,
+        recipient_phone_hash = EXCLUDED.recipient_phone_hash,
+        expires_at = EXCLUDED.expires_at,
+        sent_at = NULL,
+        failed_attempts = 0,
+        send_count = $4,
+        verified_at = NULL
+    `, [deliveryId, codeHash, phoneHash, sendCount]);
+
+    await sendSms({ phone, code });
+    await client.query(`
+      UPDATE delivery_verification_codes
+      SET sent_at = NOW(), last_sent_at = NOW()
+      WHERE delivery_id = $1 AND code_hash = $2
+    `, [deliveryId, codeHash]);
+    await client.query('RELEASE SAVEPOINT delivery_code_issue');
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK TO SAVEPOINT delivery_code_issue');
+      await client.query('RELEASE SAVEPOINT delivery_code_issue');
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        'Delivery code sending failed and its database changes could not be rolled back.'
+      );
+    }
+    throw error;
+  }
+}
+
 export async function sendDeliveryCodeSms(
   { phone, code },
   { environment = process.env, fetchImpl = fetch } = {}

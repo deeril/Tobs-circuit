@@ -2,9 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   generateDeliveryCode,
+  getDeliveryCodeSendState,
   hashDeliveryCode,
   hashRecipientPhone,
   normalizeRecipientPhone,
+  persistAndSendDeliveryCode,
   sendDeliveryCodeSms,
   verifyDeliveryCode
 } from '../server/delivery-verification.js';
@@ -28,6 +30,30 @@ describe('delivery verification helpers', () => {
     assert.equal(verifyDeliveryCode(deliveryId, '000000', codeHash, secret), false);
     assert.equal(verifyDeliveryCode('other-delivery', code, codeHash, secret), false);
     assert.match(hashRecipientPhone('+2348012345678', secret), /^[a-f0-9]{64}$/);
+  });
+
+  it('limits successful sends and allows recovery from a legacy failed send', () => {
+    const now = Date.parse('2026-11-29T05:00:00.000Z');
+    const withinHour = '2026-11-29T04:30:00.000Z';
+
+    assert.deepEqual(
+      getDeliveryCodeSendState({
+        send_count: 5,
+        sent_at: withinHour,
+        last_sent_at: withinHour,
+        created_at: withinHour
+      }, now),
+      { cooldown: false, limitReached: true, nextSendCount: 6 }
+    );
+    assert.deepEqual(
+      getDeliveryCodeSendState({
+        send_count: 5,
+        sent_at: null,
+        last_sent_at: null,
+        created_at: withinHour
+      }, now),
+      { cooldown: false, limitReached: false, nextSendCount: 5 }
+    );
   });
 
   it('sends an SMS using the configured Twilio Messaging Service', async () => {
@@ -74,5 +100,63 @@ describe('delivery verification helpers', () => {
       ),
       error => error.status === 503 && /SMS provider rejected/.test(error.message)
     );
+  });
+
+  it('rolls back the code and resend count when SMS sending fails', async () => {
+    const queries = [];
+    const client = {
+      async query(sql) {
+        queries.push(sql.replace(/\s+/g, ' ').trim());
+      }
+    };
+
+    await assert.rejects(
+      persistAndSendDeliveryCode({
+        client,
+        deliveryId: 'delivery-1',
+        codeHash: 'a'.repeat(64),
+        phoneHash: 'b'.repeat(64),
+        sendCount: 1,
+        phone: '+2348012345678',
+        code: '123456'
+      }, {
+        sendSms: async () => {
+          throw new Error('SMS provider unavailable');
+        }
+      }),
+      /SMS provider unavailable/
+    );
+
+    assert.equal(queries[0], 'SAVEPOINT delivery_code_issue');
+    assert.match(queries[1], /^INSERT INTO delivery_verification_codes/);
+    assert.ok(queries.includes('ROLLBACK TO SAVEPOINT delivery_code_issue'));
+    assert.equal(queries[queries.length - 1], 'RELEASE SAVEPOINT delivery_code_issue');
+    assert.equal(queries.some(query => query.startsWith('UPDATE delivery_verification_codes')), false);
+  });
+
+  it('marks a code as sent only after the SMS provider accepts it', async () => {
+    const queries = [];
+    const client = {
+      async query(sql) {
+        queries.push(sql.replace(/\s+/g, ' ').trim());
+      }
+    };
+
+    await persistAndSendDeliveryCode({
+      client,
+      deliveryId: 'delivery-1',
+      codeHash: 'a'.repeat(64),
+      phoneHash: 'b'.repeat(64),
+      sendCount: 1,
+      phone: '+2348012345678',
+      code: '123456'
+    }, {
+      sendSms: async () => {}
+    });
+
+    assert.equal(queries[0], 'SAVEPOINT delivery_code_issue');
+    assert.match(queries[1], /^INSERT INTO delivery_verification_codes/);
+    assert.match(queries[2], /^UPDATE delivery_verification_codes SET sent_at = NOW\(\), last_sent_at = NOW\(\)/);
+    assert.equal(queries[3], 'RELEASE SAVEPOINT delivery_code_issue');
   });
 });
