@@ -378,15 +378,15 @@ function HistoryPanel({ stops, drivers, search, onSearchChange, onOpenRider, onO
             ) : (
               <div className="admin-history-unassigned-heading"><strong>Unassigned rides</strong><span>{group.stops.length}</span></div>
             )}
-            {group.stops.slice(0, 1).map(stop => (
+            {(group.rider ? group.stops.slice(0, 1) : group.stops).map(stop => (
               <button className="admin-recent-ride" type="button" key={stop.id} onClick={() => onOpenRide(stop)}>
                 <span><strong>{stop.name || stop.customerName || 'Delivery'}</strong><small>{stop.address || 'Destination not provided'}</small></span>
                 <span className={`admin-status-badge status-${getStatusLabel(stop.dispatchStatus || stop.status).toLowerCase().replace(' ', '-')}`}>{getStatusLabel(stop.dispatchStatus || stop.status)}</span>
               </button>
             ))}
-            {group.stops.length > 1 && (
+            {group.rider && group.stops.length > 1 && (
               <p className="admin-history-more-rides">
-                +{group.stops.length - 1} more {group.rider ? "in this rider's profile" : 'unassigned deliveries'}
+                +{group.stops.length - 1} more in this rider's profile
               </p>
             )}
           </article>
