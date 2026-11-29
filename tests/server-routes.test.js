@@ -41,6 +41,45 @@ describe('server route registration', () => {
     assert.ok(routes.includes('POST /api/driver/business-admin/messages'));
   });
 
+  it('accepts the wrapped and legacy array payloads for route stops', async () => {
+    const route = (app.router?.stack || []).find(layer =>
+      layer.route?.path === '/api/stops' && layer.route.methods.put
+    )?.route;
+    assert.ok(route, 'PUT /api/stops should be registered');
+    const handler = route.stack[route.stack.length - 1].handle;
+    const stop = {
+      id: 'payload-contract-stop',
+      name: 'Recipient',
+      address: 'Destination',
+      status: 'PENDING',
+      receiverPhone: '+2348012345678'
+    };
+
+    for (const body of [{ stops: [stop] }, [stop]]) {
+      let statusCode = 200;
+      let result;
+      await handler(
+        {
+          body,
+          user: { id: 'payload-contract-admin', role: 'ADMIN' },
+          deliveryVerificationReady: false
+        },
+        {
+          status(code) {
+            statusCode = code;
+            return this;
+          },
+          json(value) {
+            result = value;
+            return this;
+          }
+        }
+      );
+      assert.equal(statusCode, 503);
+      assert.match(result.error, /verification is unavailable/);
+    }
+  });
+
   it('limits direct rider conversations to the active business owner and rider', () => {
     const admin = { id: 'f89d68dd-21da-43a8-88fc-1b9dd437ce7f', role: 'ADMIN', status: 'ACTIVE' };
     const driver = {

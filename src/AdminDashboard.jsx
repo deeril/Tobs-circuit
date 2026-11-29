@@ -345,7 +345,7 @@ function HistoryPanel({ stops, drivers, search, onSearchChange, onOpenRider, onO
       <div className="admin-panel-heading admin-history-heading">
         <div>
           <h2>Ride history</h2>
-          <p>Open a ride to see rider details, location, chat, and calls</p>
+          <p>Open a delivery to view its details. Rider chat needs an assignment; live location also needs location sharing.</p>
         </div>
         <label className="admin-table-search">
           <Search size={16} aria-hidden="true" />
@@ -384,7 +384,11 @@ function HistoryPanel({ stops, drivers, search, onSearchChange, onOpenRider, onO
                 <span className={`admin-status-badge status-${getStatusLabel(stop.dispatchStatus || stop.status).toLowerCase().replace(' ', '-')}`}>{getStatusLabel(stop.dispatchStatus || stop.status)}</span>
               </button>
             ))}
-            {group.stops.length > 1 && <p className="admin-history-more-rides">+{group.stops.length - 1} more in this rider&apos;s profile</p>}
+            {group.stops.length > 1 && (
+              <p className="admin-history-more-rides">
+                +{group.stops.length - 1} more {group.rider ? "in this rider's profile" : 'unassigned deliveries'}
+              </p>
+            )}
           </article>
         ))}
         {groups.length === 0 && (
@@ -741,6 +745,11 @@ export default function AdminDashboard({
                   : 'No shared location available'}
               </dd></div>
             </dl>
+            {!selectedDelivery.assignedDriverId && (
+              <p className="admin-delivery-unassigned-note">
+                No rider is linked to this delivery record, so live tracking and rider chat are unavailable.
+              </p>
+            )}
             {selectedDelivery.customerName && <p className="admin-delivery-recipient">Received by {selectedDelivery.customerName}</p>}
             {selectedDelivery.assignedDriverId && (
               <div className="admin-delivery-actions">

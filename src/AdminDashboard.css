@@ -1546,6 +1546,17 @@
   font-weight: 650;
 }
 
+.admin-delivery-unassigned-note {
+  margin: 12px 0 0;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 10px 12px;
+}
+
 .admin-delivery-actions {
   margin: 12px 0;
 }

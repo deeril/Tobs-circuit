@@ -2721,10 +2721,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       const newStopsById = new Map(stopPayloads.map(stop => [stop.id, stop]));
       const saved = await apiRequest('/api/stops', {
         method: 'PUT',
-        body: JSON.stringify([
-          ...stops.filter(stop => !newStopsById.has(stop.id)),
-          ...newStopsById.values()
-        ])
+        body: JSON.stringify({
+          stops: [
+            ...stops.filter(stop => !newStopsById.has(stop.id)),
+            ...newStopsById.values()
+          ]
+        })
       });
       savedStops = saved.stops;
       savedUsers = saved.users;

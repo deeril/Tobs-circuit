@@ -5443,7 +5443,7 @@ app.post('/api/stops/:id/assignment/cancel', requireUser, async (request, respon
 });
 
 app.put('/api/stops', requireUser, async (request, response) => {
-  const incomingStops = request.body.stops;
+  const incomingStops = Array.isArray(request.body) ? request.body : request.body?.stops;
   if (!Array.isArray(incomingStops) || incomingStops.length > 500) {
     return response.status(400).json({ error: 'The route stop list is invalid.' });
   }
