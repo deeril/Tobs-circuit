@@ -719,6 +719,7 @@ function RoutePlannerApp() {
     localStorage.setItem(ORG_LOGOS_STORAGE_KEY, JSON.stringify(orgLogoStore));
   }, [orgLogoStore]);
   const [activeAdminView, setActiveAdminView] = useState('ROUTES');
+  const [historyRiderRequest, setHistoryRiderRequest] = useState(null);
 const [registerForm, setRegisterForm] = useState(() => ({
   name: '',
   email: '',
@@ -5341,6 +5342,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           stops={stops}
           drivers={driversList}
           selectedStopId={selectedStopId}
+          historyRiderRequest={historyRiderRequest}
           now={clockNow}
           mapContent={(
             <div className="relative h-full w-full">
@@ -5594,8 +5596,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
             setActiveAdminView(view);
             setMobileSidebarOpen(false);
           }}
-          onPickDriver={driverId => {
+          onOpenRiderHistory={driverId => {
             selectDriverToTrack(driverId);
+            setHistoryRiderRequest({ riderId: driverId });
+            setActiveAdminView('DELIVERIES');
             setMobileSidebarOpen(false);
           }}
           onOpenAddStop={openAddStopModal}

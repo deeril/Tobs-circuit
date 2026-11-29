@@ -490,7 +490,8 @@ export default function AdminDashboard({
   onNavigate,
   onOpenMenu,
   onTrackDriver,
-  onRememberRide
+  onRememberRide,
+  historyRiderRequest = null
 }) {
   const [selectedDelivery, setSelectedDelivery] = useState(null);
   const [selectedDriver, setSelectedDriver] = useState(null);
@@ -498,6 +499,7 @@ export default function AdminDashboard({
   const [trackingReturn, setTrackingReturn] = useState({ page: 'DELIVERIES', riderId: '' });
   const [recentlyViewedIds, setRecentlyViewedIds] = useState([]);
   const restoreRiderOnReturnRef = useRef(null);
+  const handledHistoryRiderRequestRef = useRef(null);
   const selectedDeliveryDriver = selectedDelivery
     ? drivers.find(driver => driver.id === selectedDelivery.assignedDriverId)
     : null;
@@ -557,6 +559,12 @@ export default function AdminDashboard({
     setSelectedRiderId(restore?.page === page ? restore.riderId : '');
     setSelectedDelivery(null);
   }, [page]);
+  useEffect(() => {
+    if (page !== 'DELIVERIES' || !historyRiderRequest
+      || handledHistoryRiderRequestRef.current === historyRiderRequest) return;
+    handledHistoryRiderRequestRef.current = historyRiderRequest;
+    setSelectedRiderId(historyRiderRequest.riderId);
+  }, [historyRiderRequest, page]);
 
   const overview = page === 'OVERVIEW';
   const isFullMap = page === 'LIVE_TRACKING';
