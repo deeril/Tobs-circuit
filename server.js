@@ -29,12 +29,14 @@ import { AUTHORIZED_MAP_RIDERS_SQL } from './server/dispatch-map-query.js';
 import { hasActiveRiderAssignment } from './server/dispatch-assignments.js';
 import { PUBLIC_MARKETPLACE_DRIVERS_SQL } from './server/dispatch-marketplace-query.js';
 import {
+  decryptDeliveryCode,
+  encryptDeliveryCode,
   generateDeliveryCode,
-  getDeliveryCodeSendState,
+  getDeliveryCodeIssueState,
   hashDeliveryCode,
   hashRecipientPhone,
   normalizeRecipientPhone,
-  persistAndSendDeliveryCode,
+  persistDeliveryCode,
   verifyDeliveryCode
 } from './server/delivery-verification.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
@@ -414,6 +416,13 @@ function persistentApiState(request, response, next) {
 
               to_regclass('public.dispatch_calls') IS NOT NULL AS calls_ready,
               to_regclass('public.delivery_verification_codes') IS NOT NULL AS delivery_verification_ready,
+              (
+                SELECT COUNT(*) = 3
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'delivery_verification_codes'
+                  AND column_name IN ('code_ciphertext', 'code_iv', 'code_auth_tag')
+              ) AS delivery_code_encryption_ready,
               to_regclass('public.superadmin_driver_messages') IS NOT NULL AS driver_messages_ready,
               to_regclass('public.business_driver_messages') IS NOT NULL AS business_driver_messages_ready
         `);
@@ -421,6 +430,7 @@ function persistentApiState(request, response, next) {
         request.deliveryMessagingReady = dispatchSchema.rows[0]?.messaging_ready === true;
         request.dispatchCallsReady = dispatchSchema.rows[0]?.calls_ready === true;
         request.deliveryVerificationReady = dispatchSchema.rows[0]?.delivery_verification_ready === true;
+        request.deliveryCodeEncryptionReady = dispatchSchema.rows[0]?.delivery_code_encryption_ready === true;
         request.driverMessagesReady = dispatchSchema.rows[0]?.driver_messages_ready === true;
         request.businessDriverMessagesReady = dispatchSchema.rows[0]?.business_driver_messages_ready === true;
         databaseRequestClient = client;
@@ -3353,7 +3363,7 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
     }
     try {
       if (!await hasCurrentDeliveryVerification(databaseRequestClient, stop)) {
-        return response.status(409).json({ error: 'Send a valid delivery verification code before finding a rider.' });
+        return response.status(409).json({ error: 'Generate a valid delivery verification code before finding a rider.' });
       }
     } catch (error) {
       console.error('Could not validate delivery verification before rider search:', error);
@@ -3640,7 +3650,7 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
     try {
       for (const stop of routeStops) {
         if (!await hasCurrentDeliveryVerification(databaseRequestClient, stop)) {
-          return response.status(409).json({ error: 'Send valid delivery verification codes for every address before finding a rider.' });
+          return response.status(409).json({ error: 'Generate valid delivery verification codes for every address before finding a rider.' });
         }
       }
     } catch (error) {
@@ -6035,7 +6045,8 @@ app.post(
   requireAdmin,
   rateLimit({ windowMs: 60 * 60 * 1000, limit: 20 }),
   async (request, response) => {
-    if (!request.dispatchSchemaReady || !request.deliveryVerificationReady) {
+    if (!request.dispatchSchemaReady || !request.deliveryVerificationReady
+      || !request.deliveryCodeEncryptionReady) {
       return response.status(503).json({ error: 'Delivery verification is unavailable until database migrations are applied.' });
     }
     const stop = store.stops.find(item =>
@@ -6050,7 +6061,7 @@ app.post(
     }
     const phone = normalizeRecipientPhone(stop.receiverPhone);
     if (!phone) {
-      return response.status(400).json({ error: 'Enter a valid recipient phone number before sending a code.' });
+      return response.status(400).json({ error: 'Enter a valid recipient phone number before generating a code.' });
     }
     const client = databaseRequestClient;
     if (!client) return response.status(503).json({ error: 'Delivery verification is temporarily unavailable.' });
@@ -6073,43 +6084,99 @@ app.post(
       if (existing?.verified_at) {
         return response.status(409).json({ error: 'This delivery code has already been used.' });
       }
-      if (existing?.sent_at
-        && existing.recipient_phone_hash === phoneHash
-        && new Date(existing.expires_at).getTime() > Date.now()
-        && request.body?.resend !== true) {
-        return response.json({ sent: true, alreadySent: true });
+      const issueState = getDeliveryCodeIssueState(existing);
+      if (issueState.cooldown) {
+        return response.status(429).json({ error: 'Wait one minute before generating another delivery code.' });
       }
-
-      const sendState = getDeliveryCodeSendState(existing);
-      if (sendState.cooldown) {
-        return response.status(429).json({ error: 'Wait one minute before resending this delivery code.' });
-      }
-      if (sendState.limitReached) {
-        return response.status(429).json({ error: 'This delivery code has reached its resend limit. Try again later.' });
+      if (issueState.limitReached) {
+        return response.status(429).json({ error: 'This delivery code has reached its generation limit. Try again later.' });
       }
 
       const code = generateDeliveryCode();
       const codeHash = hashDeliveryCode(stop.id, code, secret);
-      const sendCount = sendState.nextSendCount;
+      const encryptedCode = encryptDeliveryCode(stop.id, code, secret);
+      const sendCount = issueState.nextSendCount;
       try {
-        await persistAndSendDeliveryCode({
+        await persistDeliveryCode({
           client,
           deliveryId: stop.id,
           codeHash,
           phoneHash,
           sendCount,
-          phone,
-          code
+          ...encryptedCode
         });
       } catch (error) {
-        console.error('Could not send delivery verification SMS:', error);
-        return response.status(503).json({ error: error.message || 'The delivery code could not be sent by SMS.' });
+        console.error('Could not persist delivery verification code:', error);
+        return response.status(503).json({ error: 'The delivery code could not be generated right now.' });
       }
 
-      return response.status(201).json({ sent: true, code });
+      return response.status(201).json({ issued: true, code });
     } catch (error) {
       console.error('Could not issue delivery verification code:', error);
       return response.status(503).json({ error: 'The delivery code could not be issued right now.' });
+    }
+  }
+);
+
+app.get(
+  '/api/stops/:id/verification-code',
+  requireUser,
+  requireAdmin,
+  rateLimit({ windowMs: 60 * 60 * 1000, limit: 30 }),
+  async (request, response) => {
+    if (!request.deliveryVerificationReady || !request.deliveryCodeEncryptionReady) {
+      return response.status(503).json({ error: 'Delivery code retrieval is unavailable until database migrations are applied.' });
+    }
+    if (!databaseRequestClient) {
+      return response.status(503).json({ error: 'Delivery code retrieval is temporarily unavailable.' });
+    }
+    const stop = store.stops.find(item =>
+      item.id === request.params.id
+      && item.ownerAdminId === request.user.id
+      && item.assignedDriverId
+    );
+    if (!stop) return response.status(404).json({ error: 'Assigned delivery not found in your business.' });
+    if (!stop.deliveryVerificationRequired) {
+      return response.status(409).json({ error: 'This delivery does not require a verification code.' });
+    }
+    if (['DELIVERED', 'FAILED', 'CANCELLED'].includes(dispatchStatusFromStop(stop))) {
+      return response.status(409).json({ error: 'The recipient code is no longer available for a completed or cancelled delivery.' });
+    }
+    const phone = normalizeRecipientPhone(stop.receiverPhone);
+    if (!phone) {
+      return response.status(409).json({ error: 'A valid recipient phone number is required to retrieve this code.' });
+    }
+
+    try {
+      const secret = deliveryVerificationSecret();
+      const { rows } = await databaseRequestClient.query(`
+        SELECT code_hash, recipient_phone_hash, expires_at, failed_attempts,
+          verified_at, code_ciphertext, code_iv, code_auth_tag
+        FROM delivery_verification_codes
+        WHERE delivery_id = $1
+          AND sent_at IS NOT NULL
+          AND expires_at > NOW()
+          AND verified_at IS NULL
+          AND failed_attempts < 5
+        LIMIT 1
+      `, [stop.id]);
+      const verification = rows[0];
+      if (!verification
+        || verification.recipient_phone_hash !== hashRecipientPhone(phone, secret)) {
+        return response.status(404).json({ error: 'No current recipient verification code is available for this delivery.' });
+      }
+      if (!verification.code_ciphertext || !verification.code_iv || !verification.code_auth_tag) {
+        return response.status(409).json({ error: 'This code was generated before secure code display was enabled. Generate a new code for this delivery.' });
+      }
+      const code = decryptDeliveryCode(stop.id, verification, secret);
+      if (!/^\d{6}$/.test(code)
+        || !verifyDeliveryCode(stop.id, code, verification.code_hash, secret)) {
+        throw new Error('Stored delivery verification code failed its integrity check.');
+      }
+      return response.json({ issued: true, code });
+    } catch (error) {
+      console.error('Could not retrieve recipient delivery code:', error);
+      return response.status(503).json({ error: 'The recipient code could not be retrieved right now.' });
     }
   }
 );
@@ -6178,11 +6245,11 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
         || !phone
         || verification.recipient_phone_hash !== hashRecipientPhone(phone, deliveryVerificationSecret())) {
         await databaseRequestClient.query('ROLLBACK TO SAVEPOINT dispatch_delivery_proof');
-        return response.status(409).json({ error: 'A current recipient delivery code must be sent before delivery can be confirmed.' });
+        return response.status(409).json({ error: 'A current recipient delivery code must be generated before delivery can be confirmed.' });
       }
       if (Number(verification.failed_attempts) >= 5) {
         await databaseRequestClient.query('ROLLBACK TO SAVEPOINT dispatch_delivery_proof');
-        return response.status(429).json({ error: 'Too many incorrect code attempts. Ask the business to resend the delivery code.' });
+        return response.status(429).json({ error: 'Too many incorrect code attempts. Ask the business to generate a new delivery code.' });
       }
       if (!verifyDeliveryCode(stop.id, deliveryCode, verification.code_hash, deliveryVerificationSecret())) {
         await databaseRequestClient.query(`

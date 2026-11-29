@@ -2,12 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   generateDeliveryCode,
-  getDeliveryCodeSendState,
+  decryptDeliveryCode,
+  encryptDeliveryCode,
+  getDeliveryCodeIssueState,
   hashDeliveryCode,
   hashRecipientPhone,
   normalizeRecipientPhone,
-  persistAndSendDeliveryCode,
-  sendDeliveryCodeSms,
+  persistDeliveryCode,
   verifyDeliveryCode
 } from '../server/delivery-verification.js';
 
@@ -32,12 +33,20 @@ describe('delivery verification helpers', () => {
     assert.match(hashRecipientPhone('+2348012345678', secret), /^[a-f0-9]{64}$/);
   });
 
-  it('limits successful sends and allows recovery from a legacy failed send', () => {
+  it('encrypts codes so they can be retrieved only with the same delivery and key', () => {
+    const encrypted = encryptDeliveryCode('delivery-1', '123456', 'test-secret');
+
+    assert.equal(decryptDeliveryCode('delivery-1', encrypted, 'test-secret'), '123456');
+    assert.throws(() => decryptDeliveryCode('delivery-2', encrypted, 'test-secret'));
+    assert.throws(() => decryptDeliveryCode('delivery-1', encrypted, 'other-secret'));
+  });
+
+  it('limits code generations and allows recovery from a legacy failed send', () => {
     const now = Date.parse('2026-11-29T05:00:00.000Z');
     const withinHour = '2026-11-29T04:30:00.000Z';
 
     assert.deepEqual(
-      getDeliveryCodeSendState({
+      getDeliveryCodeIssueState({
         send_count: 5,
         sent_at: withinHour,
         last_sent_at: withinHour,
@@ -46,7 +55,7 @@ describe('delivery verification helpers', () => {
       { cooldown: false, limitReached: true, nextSendCount: 6 }
     );
     assert.deepEqual(
-      getDeliveryCodeSendState({
+      getDeliveryCodeIssueState({
         send_count: 5,
         sent_at: null,
         last_sent_at: null,
@@ -56,94 +65,36 @@ describe('delivery verification helpers', () => {
     );
   });
 
-  it('sends an SMS using the configured Twilio Messaging Service', async () => {
-    let requestOptions;
-    await sendDeliveryCodeSms(
-      { phone: '+2348012345678', code: '123456' },
-      {
-        environment: {
-          TWILIO_ACCOUNT_SID: 'AC123',
-          TWILIO_API_KEY: 'SK123',
-          TWILIO_API_SECRET: 'secret',
-          TWILIO_MESSAGING_SERVICE_SID: 'MG123'
-        },
-        fetchImpl: async (url, options) => {
-          requestOptions = { url, ...options };
-          return { ok: true };
-        }
-      }
-    );
-
-    assert.equal(requestOptions.method, 'POST');
-    assert.equal(requestOptions.body.get('To'), '+2348012345678');
-    assert.equal(requestOptions.body.get('MessagingServiceSid'), 'MG123');
-    assert.match(requestOptions.body.get('Body'), /123456/);
-  });
-
-  it('fails explicitly when SMS sender configuration is missing or rejected', async () => {
-    await assert.rejects(
-      sendDeliveryCodeSms({ phone: '+2348012345678', code: '123456' }, { environment: {} }),
-      /SMS is not configured/
-    );
-    await assert.rejects(
-      sendDeliveryCodeSms(
-        { phone: '+2348012345678', code: '123456' },
-        {
-          environment: {
-            TWILIO_ACCOUNT_SID: 'AC123',
-            TWILIO_API_KEY: 'SK123',
-            TWILIO_API_SECRET: 'secret',
-            TWILIO_FROM_NUMBER: '+14155552671'
-          },
-          fetchImpl: async () => ({
-            ok: false,
-            status: 400,
-            text: async () => JSON.stringify({
-              code: 21608,
-              message: 'The number is unverified.'
-            })
-          })
-        }
-      ),
-      error => error.status === 503
-        && /SMS provider rejected/.test(error.message)
-        && /Twilio error 21608: The number is unverified\./.test(error.message)
-    );
-  });
-
-  it('rolls back the code and resend count when SMS sending fails', async () => {
+  it('rolls back code persistence on a database error', async () => {
     const queries = [];
     const client = {
       async query(sql) {
         queries.push(sql.replace(/\s+/g, ' ').trim());
+        if (queries.length === 3) throw new Error('database unavailable');
       }
     };
 
     await assert.rejects(
-      persistAndSendDeliveryCode({
+      persistDeliveryCode({
         client,
         deliveryId: 'delivery-1',
         codeHash: 'a'.repeat(64),
         phoneHash: 'b'.repeat(64),
         sendCount: 1,
-        phone: '+2348012345678',
-        code: '123456'
-      }, {
-        sendSms: async () => {
-          throw new Error('SMS provider unavailable');
-        }
+        codeCiphertext: 'ciphertext',
+        codeIv: 'iv',
+        codeAuthTag: 'tag'
       }),
-      /SMS provider unavailable/
+      /database unavailable/
     );
 
     assert.equal(queries[0], 'SAVEPOINT delivery_code_issue');
     assert.match(queries[1], /^INSERT INTO delivery_verification_codes/);
     assert.ok(queries.includes('ROLLBACK TO SAVEPOINT delivery_code_issue'));
     assert.equal(queries[queries.length - 1], 'RELEASE SAVEPOINT delivery_code_issue');
-    assert.equal(queries.some(query => query.startsWith('UPDATE delivery_verification_codes')), false);
   });
 
-  it('marks a code as sent only after the SMS provider accepts it', async () => {
+  it('persists and activates an issued code without an SMS provider', async () => {
     const queries = [];
     const client = {
       async query(sql) {
@@ -151,21 +102,21 @@ describe('delivery verification helpers', () => {
       }
     };
 
-    await persistAndSendDeliveryCode({
+    await persistDeliveryCode({
       client,
       deliveryId: 'delivery-1',
       codeHash: 'a'.repeat(64),
       phoneHash: 'b'.repeat(64),
       sendCount: 1,
-      phone: '+2348012345678',
-      code: '123456'
-    }, {
-      sendSms: async () => {}
+      codeCiphertext: 'ciphertext',
+      codeIv: 'iv',
+      codeAuthTag: 'tag'
     });
 
     assert.equal(queries[0], 'SAVEPOINT delivery_code_issue');
     assert.match(queries[1], /^INSERT INTO delivery_verification_codes/);
     assert.match(queries[2], /^UPDATE delivery_verification_codes SET sent_at = NOW\(\), last_sent_at = NOW\(\)/);
     assert.equal(queries[3], 'RELEASE SAVEPOINT delivery_code_issue');
+    assert.equal(queries.some(query => query.includes('Twilio') || query.includes('Messages.json')), false);
   });
 });

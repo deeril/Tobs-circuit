@@ -34,7 +34,46 @@ export function verifyDeliveryCode(deliveryId, code, codeHash, secret) {
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(codeHash));
 }
 
-export function getDeliveryCodeSendState(existing, now = Date.now()) {
+function deliveryCodeEncryptionKey(secret) {
+  return crypto.createHash('sha256')
+    .update('tobs-delivery-code-encryption:v1:')
+    .update(secret)
+    .digest();
+}
+
+export function encryptDeliveryCode(deliveryId, code, secret) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deliveryCodeEncryptionKey(secret), iv);
+  cipher.setAAD(Buffer.from(deliveryId));
+  const ciphertext = Buffer.concat([
+    cipher.update(code, 'utf8'),
+    cipher.final()
+  ]);
+  return {
+    codeCiphertext: ciphertext.toString('base64'),
+    codeIv: iv.toString('base64'),
+    codeAuthTag: cipher.getAuthTag().toString('base64')
+  };
+}
+
+export function decryptDeliveryCode(deliveryId, { codeCiphertext, codeIv, codeAuthTag }, secret) {
+  if (![codeCiphertext, codeIv, codeAuthTag].every(value => typeof value === 'string' && value)) {
+    throw new TypeError('Encrypted delivery code data is incomplete.');
+  }
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    deliveryCodeEncryptionKey(secret),
+    Buffer.from(codeIv, 'base64')
+  );
+  decipher.setAAD(Buffer.from(deliveryId));
+  decipher.setAuthTag(Buffer.from(codeAuthTag, 'base64'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(codeCiphertext, 'base64')),
+    decipher.final()
+  ]).toString('utf8');
+}
+
+export function getDeliveryCodeIssueState(existing, now = Date.now()) {
   const windowStart = existing?.last_sent_at || existing?.created_at;
   const elapsedSinceSend = windowStart
     ? now - new Date(windowStart).getTime()
@@ -53,17 +92,27 @@ export function getDeliveryCodeSendState(existing, now = Date.now()) {
   };
 }
 
-export async function persistAndSendDeliveryCode(
-  { client, deliveryId, codeHash, phoneHash, sendCount, phone, code },
-  { sendSms = sendDeliveryCodeSms } = {}
+export async function persistDeliveryCode(
+  {
+    client,
+    deliveryId,
+    codeHash,
+    phoneHash,
+    sendCount,
+    codeCiphertext,
+    codeIv,
+    codeAuthTag
+  }
 ) {
   await client.query('SAVEPOINT delivery_code_issue');
   try {
     await client.query(`
       INSERT INTO delivery_verification_codes
         (delivery_id, code_hash, recipient_phone_hash, expires_at, sent_at,
-         failed_attempts, send_count, last_sent_at, verified_at)
-      VALUES ($1, $2, $3, NOW() + INTERVAL '7 days', NULL, 0, $4, NULL, NULL)
+         failed_attempts, send_count, last_sent_at, verified_at,
+         code_ciphertext, code_iv, code_auth_tag)
+      VALUES ($1, $2, $3, NOW() + INTERVAL '7 days', NULL, 0, $4, NULL, NULL,
+        $5, $6, $7)
       ON CONFLICT (delivery_id) DO UPDATE SET
         code_hash = EXCLUDED.code_hash,
         recipient_phone_hash = EXCLUDED.recipient_phone_hash,
@@ -71,10 +120,12 @@ export async function persistAndSendDeliveryCode(
         sent_at = NULL,
         failed_attempts = 0,
         send_count = $4,
-        verified_at = NULL
-    `, [deliveryId, codeHash, phoneHash, sendCount]);
+        verified_at = NULL,
+        code_ciphertext = EXCLUDED.code_ciphertext,
+        code_iv = EXCLUDED.code_iv,
+        code_auth_tag = EXCLUDED.code_auth_tag
+    `, [deliveryId, codeHash, phoneHash, sendCount, codeCiphertext, codeIv, codeAuthTag]);
 
-    await sendSms({ phone, code });
     await client.query(`
       UPDATE delivery_verification_codes
       SET sent_at = NOW(), last_sent_at = NOW()
@@ -88,67 +139,9 @@ export async function persistAndSendDeliveryCode(
     } catch (rollbackError) {
       throw new AggregateError(
         [error, rollbackError],
-        'Delivery code sending failed and its database changes could not be rolled back.'
+        'Delivery code generation failed and its database changes could not be rolled back.'
       );
     }
-    throw error;
-  }
-}
-
-export async function sendDeliveryCodeSms(
-  { phone, code },
-  { environment = process.env, fetchImpl = fetch } = {}
-) {
-  const accountSid = environment.TWILIO_ACCOUNT_SID;
-  const apiKey = environment.TWILIO_API_KEY;
-  const apiSecret = environment.TWILIO_API_SECRET;
-  const messagingServiceSid = environment.TWILIO_MESSAGING_SERVICE_SID;
-  const fromNumber = environment.TWILIO_FROM_NUMBER;
-  if (!accountSid || !apiKey || !apiSecret || (!messagingServiceSid && !fromNumber)) {
-    throw new Error(
-      'SMS is not configured. Set TWILIO_MESSAGING_SERVICE_SID or TWILIO_FROM_NUMBER in the server environment.'
-    );
-  }
-
-  const body = new URLSearchParams({
-    To: phone,
-    Body: `Your DropLag delivery code is ${code}. Give it to your rider only when your package arrives.`
-  });
-  if (messagingServiceSid) body.set('MessagingServiceSid', messagingServiceSid);
-  else body.set('From', fromNumber);
-
-  const authorization = Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
-  const result = await fetchImpl(
-    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${authorization}`,
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body,
-      signal: AbortSignal.timeout(10_000)
-    }
-  );
-
-  if (!result.ok) {
-    const responseText = await result.text();
-    let providerError;
-    try {
-      providerError = JSON.parse(responseText);
-    } catch (parseError) {
-      if (!(parseError instanceof SyntaxError)) throw parseError;
-    }
-    const providerCode = Number.isInteger(providerError?.code)
-      ? ` Twilio error ${providerError.code}`
-      : '';
-    const providerMessage = typeof providerError?.message === 'string'
-      ? `: ${providerError.message.trim().slice(0, 240)}`
-      : '';
-    const error = new Error(
-      `The SMS provider rejected the delivery code (HTTP ${result.status}).${providerCode}${providerMessage}`
-    );
-    error.status = 503;
     throw error;
   }
 }

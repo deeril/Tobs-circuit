@@ -1163,8 +1163,10 @@ const [authError, setAuthError] = useState('');
   });
   const [podStop, setPodStop] = useState(null);
   const [deliveryVerificationCodes, setDeliveryVerificationCodes] = useState({});
+  const [deliveryCodeLookupState, setDeliveryCodeLookupState] = useState({});
   const [deliveryCodeInput, setDeliveryCodeInput] = useState('');
-  const [verificationCodeSendingId, setVerificationCodeSendingId] = useState('');
+  const [verificationCodeIssuingId, setVerificationCodeIssuingId] = useState('');
+  const [deliveryCodeCopiedId, setDeliveryCodeCopiedId] = useState('');
   const [newStopForm, setNewStopForm] = useState({
     pickupAddress: '',
     pickupLat: null,
@@ -1488,6 +1490,31 @@ const [authError, setAuthError] = useState('');
   const selectedRiderChatStop = selectedBookingRider?.activeDeliveryStops.find(stop =>
     stop.id === selectedRiderChatDeliveryId
   ) || selectedBookingRider?.activeDeliveryStops[0] || null;
+  const retrieveDeliveryVerificationCode = async stopId => {
+    if (!stopId || isPreviewSession || deliveryVerificationCodes[stopId]?.code
+      || deliveryCodeLookupState[stopId]?.loading) return;
+    setDeliveryCodeLookupState(previous => ({
+      ...previous,
+      [stopId]: { loading: true, error: '' }
+    }));
+    try {
+      const result = await apiRequest(`/api/stops/${encodeURIComponent(stopId)}/verification-code`);
+      setDeliveryVerificationCodes(previous => ({
+        ...previous,
+        [stopId]: { issued: result.issued === true, code: result.code }
+      }));
+      setDeliveryCodeLookupState(previous => ({
+        ...previous,
+        [stopId]: { loading: false, error: '' }
+      }));
+    } catch (error) {
+      console.error('Could not retrieve recipient delivery code:', error);
+      setDeliveryCodeLookupState(previous => ({
+        ...previous,
+        [stopId]: { loading: false, error: error.message }
+      }));
+    }
+  };
   const selectedBookingRiderHasLocation = Number.isFinite(selectedBookingRider?.lat)
     && Number.isFinite(selectedBookingRider?.lng);
   const selectedBookingRiderLocationTimestamp = new Date(selectedBookingRider?.locationUpdatedAt || '').getTime();
@@ -1622,6 +1649,11 @@ const [authError, setAuthError] = useState('');
     setActiveDriverId(driverId);
   };
   const openFleetRiderProfile = driverId => {
+    const rider = bookingRiderSummaries.find(item => item.id === driverId);
+    const firstActiveStop = rider?.activeDeliveryStops[0];
+    if (currentUser?.role === 'ADMIN' && firstActiveStop?.deliveryVerificationRequired) {
+      void retrieveDeliveryVerificationCode(firstActiveStop.id);
+    }
     setActiveDriverId(driverId);
     setSelectedStopId(null);
     setSelectedBookingRiderRouteStopId('');
@@ -2571,25 +2603,25 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     }
   };
 
-  const issueDeliveryVerificationCode = async (stopId, { resend = false } = {}) => {
-    setVerificationCodeSendingId(stopId);
+  const issueDeliveryVerificationCode = async stopId => {
+    setVerificationCodeIssuingId(stopId);
     try {
       const result = isPreviewSession
-        ? { sent: true, code: '123456' }
+        ? { issued: true, code: '123456' }
         : await apiRequest(`/api/stops/${encodeURIComponent(stopId)}/verification-code`, {
           method: 'POST',
-          body: JSON.stringify({ resend })
+          body: JSON.stringify({})
         });
       setDeliveryVerificationCodes(previous => ({
         ...previous,
         [stopId]: {
-          sent: result.sent === true,
-          code: result.code || (resend ? '' : previous[stopId]?.code || '')
+          issued: result.issued === true,
+          code: result.code
         }
       }));
       return result;
     } finally {
-      setVerificationCodeSendingId('');
+      setVerificationCodeIssuingId('');
     }
   };
 
@@ -2610,7 +2642,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       return;
     }
     if (destinations.some(destination => !destination.receiverPhone)) {
-      setDeliveryOfferError('Enter a recipient phone number for every delivery address so each recipient can receive a unique code.');
+      setDeliveryOfferError('Enter a recipient phone number for every delivery address so each recipient has a unique code to share.');
       return;
     }
     if (findRider && (
@@ -2695,7 +2727,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         for (const stop of stopPayloads) {
           setDeliveryVerificationCodes(previous => ({
             ...previous,
-            [stop.id]: { sent: true, code: '123456' }
+            [stop.id]: { issued: true, code: '123456' }
           }));
         }
         if (findRider) {
@@ -2793,12 +2825,14 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         setMapExpanded(false);
       }
     } catch (error) {
-      console.error(savedStops ? 'Delivery saved, but rider offers could not be sent:' : 'Could not create the delivery:', error);
+      console.error(savedStops
+        ? 'Delivery saved, but code generation or rider offers could not be completed:'
+        : 'Could not create the delivery:', error);
       if (savedStops) {
         const errorMessage = error.message.trim().replace(/\.+$/, '');
         const savedDeliveryError = findRider
-          ? `Delivery saved, but recipient code or rider search could not be completed: ${errorMessage}. Retry from Unassigned Stops.`
-          : `Delivery saved, but the recipient code could not be sent: ${errorMessage}. Retry from Unassigned Stops.`;
+          ? `Delivery saved, but recipient code generation or rider search could not be completed: ${errorMessage}. Retry from Unassigned Stops.`
+          : `Delivery saved, but the recipient code could not be generated: ${errorMessage}. Retry from Unassigned Stops.`;
         setDeliveryOfferError(savedDeliveryError);
         setDeliverySearchFeedback({
           stopId: stopPayloads[0].id,
@@ -5139,43 +5173,63 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                               <span>{stop.receiverPhone}</span>
                             </a>
                           )}
-                          {currentUser.role === 'ADMIN' && stop.deliveryVerificationRequired && (
+                          {currentUser.role === 'ADMIN'
+                            && stop.deliveryVerificationRequired
+                            && !['DELIVERED', 'FAILED', 'CANCELLED'].includes(
+                              String(stop.dispatchStatus || stop.status || '').toUpperCase()
+                            ) && (
                             <div className="mt-2 rounded-lg border border-amber-400/30 bg-amber-400/10 p-2">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-[9px] font-bold text-amber-200">Recipient delivery code</span>
                                 {deliveryVerificationCodes[stop.id]?.code && (
-                                  <code className="text-sm font-extrabold tracking-[0.2em] text-white">
-                                    {deliveryVerificationCodes[stop.id].code}
-                                  </code>
+                                  <span className="inline-flex items-center gap-2">
+                                    <code className="text-sm font-extrabold tracking-[0.2em] text-white">
+                                      {deliveryVerificationCodes[stop.id].code}
+                                    </code>
+                                    <button
+                                      type="button"
+                                      onClick={async event => {
+                                        event.stopPropagation();
+                                        try {
+                                          await navigator.clipboard.writeText(deliveryVerificationCodes[stop.id].code);
+                                          setDeliveryCodeCopiedId(stop.id);
+                                        } catch (error) {
+                                          console.error('Could not copy recipient delivery code:', error);
+                                          setDeliveryOfferError('Could not copy the code automatically. Select and copy it manually.');
+                                        }
+                                      }}
+                                      className="rounded border border-amber-200/30 px-2 py-1 text-[9px] font-bold text-amber-100 hover:bg-amber-100/10"
+                                    >
+                                      {deliveryCodeCopiedId === stop.id ? 'Copied' : 'Copy'}
+                                    </button>
+                                  </span>
                                 )}
                               </div>
                               <p className="mt-1 text-[9px] text-amber-100/80">
-                                {deliveryVerificationCodes[stop.id]?.sent
-                                  ? 'Text sent to the recipient. The rider must enter this code before delivery.'
-                                  : 'Send a unique code to the recipient before offering this delivery.'}
+                                {deliveryVerificationCodes[stop.id]?.issued
+                                  ? 'Share this code privately with the recipient by call or in person. The rider must enter it before delivery.'
+                                  : 'Generate a unique code, then share it privately with the recipient before delivery.'}
                               </p>
                               <button
                                 type="button"
-                                disabled={verificationCodeSendingId === stop.id}
+                                disabled={verificationCodeIssuingId === stop.id}
                                 onClick={async event => {
                                   event.stopPropagation();
                                   try {
-                                    await issueDeliveryVerificationCode(stop.id, {
-                                      resend: deliveryVerificationCodes[stop.id]?.sent === true
-                                    });
+                                    await issueDeliveryVerificationCode(stop.id);
                                     setDeliveryOfferError('');
                                   } catch (error) {
-                                    console.error('Could not send recipient delivery code:', error);
-                                    setDeliveryOfferError(`Recipient code was not sent: ${error.message}`);
+                                    console.error('Could not generate recipient delivery code:', error);
+                                    setDeliveryOfferError(`Recipient code could not be generated: ${error.message}`);
                                   }
                                 }}
                                 className="mt-1 rounded-md border border-amber-200/30 px-2 py-1 text-[9px] font-bold text-amber-100 hover:bg-amber-100/10 disabled:cursor-wait disabled:opacity-50"
                               >
-                                {verificationCodeSendingId === stop.id
-                                  ? 'Sending...'
-                                  : deliveryVerificationCodes[stop.id]?.sent
-                                    ? 'Resend code'
-                                    : 'Send code'}
+                                {verificationCodeIssuingId === stop.id
+                                  ? 'Generating...'
+                                  : deliveryVerificationCodes[stop.id]?.issued
+                                    ? 'Generate new code'
+                                    : 'Generate code'}
                               </button>
                             </div>
                           )}
@@ -6188,6 +6242,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                               onClick={() => {
                                 setSelectedBookingRiderRouteStopId(stop.id);
                                 setSelectedStopId(stop.id);
+                                if (currentUser.role === 'ADMIN' && stop.deliveryVerificationRequired
+                                  && !['DELIVERED', 'FAILED', 'CANCELLED'].includes(
+                                    String(stop.dispatchStatus || stop.status || '').toUpperCase()
+                                  )) {
+                                  void retrieveDeliveryVerificationCode(stop.id);
+                                }
                               }}
                               className={`flex w-full gap-3 rounded-xl p-3 text-left ${
                                 selectedBookingRiderMapStopId === stop.id
@@ -6214,6 +6274,91 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                           </li>
                         ))}
                       </ol>
+                      {currentUser.role === 'ADMIN'
+                        && selectedBookingRiderRouteStop?.deliveryVerificationRequired
+                        && !['DELIVERED', 'FAILED', 'CANCELLED'].includes(
+                          String(selectedBookingRiderRouteStop.dispatchStatus
+                            || selectedBookingRiderRouteStop.status
+                            || '').toUpperCase()
+                        ) && (
+                          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3" aria-live="polite">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-xs font-bold text-amber-900">Recipient verification code</span>
+                              {deliveryVerificationCodes[selectedBookingRiderRouteStop.id]?.code && (
+                                <span className="inline-flex items-center gap-2">
+                                  <code className="text-base font-extrabold tracking-[0.2em] text-amber-950">
+                                    {deliveryVerificationCodes[selectedBookingRiderRouteStop.id].code}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await navigator.clipboard.writeText(
+                                          deliveryVerificationCodes[selectedBookingRiderRouteStop.id].code
+                                        );
+                                        setDeliveryCodeCopiedId(selectedBookingRiderRouteStop.id);
+                                      } catch (error) {
+                                        console.error('Could not copy recipient delivery code:', error);
+                                        setDeliveryCodeLookupState(previous => ({
+                                          ...previous,
+                                          [selectedBookingRiderRouteStop.id]: {
+                                            loading: false,
+                                            error: 'Could not copy automatically. Select and copy the code manually.'
+                                          }
+                                        }));
+                                      }
+                                    }}
+                                    className="rounded border border-amber-300 px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    {deliveryCodeCopiedId === selectedBookingRiderRouteStop.id ? 'Copied' : 'Copy'}
+                                  </button>
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 text-[10px] text-amber-800">
+                              Share this code privately with the recipient. The rider needs it to confirm delivery.
+                            </p>
+                            {deliveryCodeLookupState[selectedBookingRiderRouteStop.id]?.loading && (
+                              <p className="mt-2 text-[10px] text-amber-800">Loading code…</p>
+                            )}
+                            {deliveryCodeLookupState[selectedBookingRiderRouteStop.id]?.error && (
+                              <p className="mt-2 text-[10px] text-rose-700">
+                                {deliveryCodeLookupState[selectedBookingRiderRouteStop.id].error}
+                              </p>
+                            )}
+                            {!deliveryVerificationCodes[selectedBookingRiderRouteStop.id]?.code
+                              && !deliveryCodeLookupState[selectedBookingRiderRouteStop.id]?.loading
+                              && (
+                                <button
+                                  type="button"
+                                  disabled={verificationCodeIssuingId === selectedBookingRiderRouteStop.id}
+                                  onClick={async () => {
+                                    try {
+                                      await issueDeliveryVerificationCode(selectedBookingRiderRouteStop.id);
+                                      setDeliveryCodeLookupState(previous => ({
+                                        ...previous,
+                                        [selectedBookingRiderRouteStop.id]: { loading: false, error: '' }
+                                      }));
+                                    } catch (error) {
+                                      console.error('Could not generate recipient delivery code:', error);
+                                      setDeliveryCodeLookupState(previous => ({
+                                        ...previous,
+                                        [selectedBookingRiderRouteStop.id]: {
+                                          loading: false,
+                                          error: error.message
+                                        }
+                                      }));
+                                    }
+                                  }}
+                                  className="mt-2 rounded-lg bg-amber-700 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                                >
+                                  {verificationCodeIssuingId === selectedBookingRiderRouteStop.id
+                                    ? 'Generating…'
+                                    : 'Generate new code'}
+                                </button>
+                              )}
+                          </div>
+                        )}
                     </section>
                   ) : (
                     <p className="mt-5 rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
@@ -6281,6 +6426,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     onClick={() => {
                       setSelectedBookingRiderRouteStopId('');
                       setSelectedBookingRiderId(rider.id);
+                      const firstActiveStop = rider.activeDeliveryStops[0];
+                      if (currentUser.role === 'ADMIN' && firstActiveStop?.deliveryVerificationRequired) {
+                        void retrieveDeliveryVerificationCode(firstActiveStop.id);
+                      }
                     }}
                     className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-left hover:border-violet-300 hover:bg-violet-50"
                   >
@@ -6529,7 +6678,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
                   />
                   <p className="mt-1 text-[9px] text-slate-500">
-                    We text this recipient a unique delivery code after you save the address.
+                    A unique delivery code is generated after saving. Share it privately with the recipient.
                   </p>
                 </div>
                 <div>

@@ -70,6 +70,25 @@ test('delivery verification migration is registered and transaction-wrapped', as
   assert.match(extractMigrationBody(sql, migration.id), /CREATE TABLE delivery_verification_codes/);
 });
 
+test('delivery code encryption migration is registered and transaction-wrapped', async () => {
+  const migration = migrations.find(item => item.id === '20261127_04');
+  assert.deepEqual(migration, {
+    id: '20261127_04',
+    file: '20261127_04_delivery_verification_code_encryption.sql',
+    tables: [],
+    columns: [
+      ['delivery_verification_codes', 'code_ciphertext'],
+      ['delivery_verification_codes', 'code_iv'],
+      ['delivery_verification_codes', 'code_auth_tag']
+    ]
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  const body = extractMigrationBody(sql, migration.id);
+  assert.match(body, /ADD COLUMN code_ciphertext TEXT/);
+  assert.match(body, /ADD COLUMN code_iv TEXT/);
+  assert.match(body, /ADD COLUMN code_auth_tag TEXT/);
+});
+
 test('multi-stop waypoint migration allows a route address with no package assigned directly to it', async () => {
   const migration = migrations.find(item => item.id === '20261127_02');
   const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
@@ -94,7 +113,8 @@ test('dispatch migration files have supported transaction wrappers', async () =>
     '20261110_03_dispatch_calls_and_message_idempotency.sql',
     '20261127_01_enable_same_business_multi_stop_trips.sql',
     '20261127_02_allow_zero_package_multi_stop_waypoints.sql',
-    '20261127_03_delivery_verification_codes.sql'
+    '20261127_03_delivery_verification_codes.sql',
+    '20261127_04_delivery_verification_code_encryption.sql'
   ]) {
     const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
     assert.ok(extractMigrationBody(sql, file).length > 0);

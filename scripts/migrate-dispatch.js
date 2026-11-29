@@ -70,6 +70,16 @@ export const migrations = [
     file: '20261127_03_delivery_verification_codes.sql',
     tables: ['delivery_verification_codes'],
     columns: []
+  },
+  {
+    id: '20261127_04',
+    file: '20261127_04_delivery_verification_code_encryption.sql',
+    tables: [],
+    columns: [
+      ['delivery_verification_codes', 'code_ciphertext'],
+      ['delivery_verification_codes', 'code_iv'],
+      ['delivery_verification_codes', 'code_auth_tag']
+    ]
   }
 ];
 
