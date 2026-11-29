@@ -5434,6 +5434,9 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
             setMobileSidebarOpen(true);
           }}
           onRememberRide={rememberRecentStop}
+          onStopUpdate={updatedStop => setStops(previous => previous.map(stop =>
+            stop.id === updatedStop.id ? updatedStop : stop
+          ))}
         />
       ) : currentUser.role === 'ADMIN' && activeAdminView === 'LEGACY_ANALYTICS' ? (
       <main className="flex min-h-[42dvh] flex-1 flex-col overflow-y-auto bg-violet-50 p-4 text-slate-950 sm:p-6 md:min-h-0 md:p-8">

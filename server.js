@@ -28,6 +28,7 @@ import { riderCanCarryDeliveryRoute } from './server/dispatch-route-capacity.js'
 import { AUTHORIZED_MAP_RIDERS_SQL } from './server/dispatch-map-query.js';
 import { hasActiveRiderAssignment } from './server/dispatch-assignments.js';
 import { PUBLIC_MARKETPLACE_DRIVERS_SQL } from './server/dispatch-marketplace-query.js';
+import { getHistoricalRiderLinkError } from './server/historical-rider-link.js';
 import {
   decryptDeliveryCode,
   encryptDeliveryCode,
@@ -2691,6 +2692,45 @@ app.get('/api/stops', requireUser, (request, response) => {
       : stop.assignedDriverId === request.user.id
   );
   return response.json({ stops });
+});
+
+app.post('/api/stops/:id/history-rider', requireUser, requireAdmin, rateLimit({ limit: 20 }), async (request, response) => {
+  const stop = store.stops.find(item => item.id === request.params.id);
+  const riderId = typeof request.body?.riderId === 'string' ? request.body.riderId.trim() : '';
+  const rider = store.users.find(user =>
+    user.id === riderId && user.role === 'DRIVER' && user.ownerAdminId === request.user.id
+  );
+  let hasActiveAssignment = store.deliveryAssignments.some(assignment =>
+    assignment.deliveryId === stop?.id && assignment.status === 'ACTIVE'
+  );
+  if (stop && request.dispatchSchemaReady) {
+    try {
+      const { rows } = await databaseRequestClient.query(`
+        SELECT EXISTS (
+          SELECT 1 FROM delivery_assignments
+          WHERE delivery_id = $1 AND status = 'ACTIVE'
+        ) AS has_active_assignment
+      `, [stop.id]);
+      hasActiveAssignment = hasActiveAssignment || rows[0]?.has_active_assignment === true;
+    } catch (error) {
+      console.error('Could not verify a historical rider link against dispatch assignments:', error);
+      return response.status(503).json({ error: 'The current rider assignment could not be verified.' });
+    }
+  }
+  const validationError = getHistoricalRiderLinkError(
+    stop,
+    rider,
+    request.user.id,
+    hasActiveAssignment
+  );
+  if (validationError) return response.status(validationError.status).json({ error: validationError.error });
+
+  const linkedAt = new Date().toISOString();
+  stop.lastAssignedDriverId = rider.id;
+  stop.historicalRiderLinkedAt = linkedAt;
+  stop.historicalRiderLinkedBy = request.user.id;
+  writeStore();
+  return response.json({ stop });
 });
 
 app.get('/api/dispatch/map-riders', requireUser, requireAdmin, rateLimit({ windowMs: 60_000, limit: 60 }), async (request, response) => {
@@ -5557,6 +5597,14 @@ app.put('/api/stops', requireUser, async (request, response) => {
       requiredVehicleType: requiredVehicleType || null,
       ownerAdminId: request.user.role === 'DRIVER' ? previousStop.ownerAdminId : ownerAdminId
     };
+    for (const field of [
+      'lastAssignedDriverId',
+      'historicalRiderLinkedAt',
+      'historicalRiderLinkedBy'
+    ]) {
+      if (previousStop && Object.hasOwn(previousStop, field)) sanitizedStop[field] = previousStop[field];
+      else delete sanitizedStop[field];
+    }
     if (previousStop) {
       for (const field of [
         'routeSequence', 'routeOrder', 'routePlanId', 'routeSequenceStatus',

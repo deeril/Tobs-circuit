@@ -4,6 +4,7 @@ import {
   businessDriverConversationId,
   resolveBusinessDriverConversation
 } from '../server/business-driver-conversations.js';
+import { getHistoricalRiderLinkError } from '../server/historical-rider-link.js';
 
 process.env.VERCEL ||= '1';
 const {
@@ -30,6 +31,7 @@ describe('server route registration', () => {
     assert.ok(routes.includes('POST /api/stops/:id/verification-code'));
     assert.ok(routes.includes('GET /api/stops/:id/verification-code'));
     assert.ok(routes.includes('POST /api/stops/:id/proof'));
+    assert.ok(routes.includes('POST /api/stops/:id/history-rider'));
     assert.ok(routes.includes('POST /api/auth/register-driver'));
     assert.ok(routes.includes('GET /api/users/me/driver-application'));
     assert.ok(routes.includes('PUT /api/users/me/driver-application'));
@@ -40,6 +42,36 @@ describe('server route registration', () => {
     assert.ok(routes.includes('POST /api/admin/drivers/:id/messages'));
     assert.ok(routes.includes('GET /api/driver/business-admin/messages'));
     assert.ok(routes.includes('POST /api/driver/business-admin/messages'));
+  });
+
+  it('links completed deliveries to a rider in the owning business and rejects active assignments', () => {
+    const adminId = 'history-admin';
+    const rider = { id: 'history-rider', role: 'DRIVER', ownerAdminId: adminId };
+    const stop = {
+      id: 'history-delivery',
+      ownerAdminId: adminId,
+      assignedDriverId: '',
+      dispatchStatus: 'DELIVERED'
+    };
+
+    assert.equal(getHistoricalRiderLinkError(stop, rider, adminId), null);
+    assert.equal(
+      getHistoricalRiderLinkError({ ...stop, assignedDriverId: 'stale-rider' }, rider, adminId),
+      null
+    );
+    assert.equal(getHistoricalRiderLinkError(stop, rider, adminId, true)?.status, 409);
+    assert.equal(
+      getHistoricalRiderLinkError({ ...stop, dispatchStatus: 'UNASSIGNED' }, rider, adminId)?.status,
+      409
+    );
+    assert.equal(
+      getHistoricalRiderLinkError(stop, { ...rider, ownerAdminId: 'other-business' }, adminId)?.status,
+      400
+    );
+    assert.equal(
+      getHistoricalRiderLinkError(stop, rider, 'other-business')?.status,
+      404
+    );
   });
 
   it('accepts the wrapped and legacy array payloads for route stops', async () => {
