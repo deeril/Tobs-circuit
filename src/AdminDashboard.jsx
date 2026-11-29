@@ -485,7 +485,8 @@ export default function AdminDashboard({
   onSearchChange,
   onNavigate,
   onOpenMenu,
-  onTrackDriver
+  onTrackDriver,
+  onRememberRide
 }) {
   const [selectedDelivery, setSelectedDelivery] = useState(null);
   const [selectedDriver, setSelectedDriver] = useState(null);
@@ -510,6 +511,7 @@ export default function AdminDashboard({
   const title = ADMIN_NAV_ITEMS.find(item => item.id === page)?.label || 'Dashboard';
   const rememberRide = stop => {
     setRecentlyViewedIds(previous => [stop.id, ...previous.filter(id => id !== stop.id)].slice(0, 3));
+    onRememberRide(stop.id);
   };
   const openDelivery = stop => {
     rememberRide(stop);

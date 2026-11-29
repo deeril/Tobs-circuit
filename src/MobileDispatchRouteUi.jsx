@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowDownUp,
   Check,
@@ -27,6 +27,13 @@ function getStopStatus(stop) {
   return String(stop.dispatchStatus || stop.status || '').toUpperCase();
 }
 
+function getStopActivityTime(stop) {
+  const timestamp = new Date(
+    stop.updatedAt || stop.createdAt || stop.createdOn || stop.deliveredAt || stop.failedAt || 0
+  ).getTime();
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
 export default function MobileDispatchRouteUi({
   currentUser,
   visible = true,
@@ -36,6 +43,7 @@ export default function MobileDispatchRouteUi({
   drivers,
   stops,
   routeStops,
+  recentStopIds = [],
   selectedStopId,
   routeMetrics,
   routeSequenceSummary,
@@ -59,6 +67,24 @@ export default function MobileDispatchRouteUi({
   const [sheetExpanded, setSheetExpanded] = useState(true);
   const [driverPickerOpen, setDriverPickerOpen] = useState(false);
   const nextStop = routeStops.find(stop => !TERMINAL_STATUSES.has(getStopStatus(stop)));
+  const recentRouteStops = useMemo(() => {
+    const stopsById = new Map(routeStops.map(stop => [stop.id, stop]));
+    const recent = [];
+    for (const id of [selectedStopId, ...recentStopIds]) {
+      const stop = stopsById.get(id);
+      if (stop && !recent.some(item => item.id === stop.id)) recent.push(stop);
+    }
+
+    const recentIds = new Set(recent.map(stop => stop.id));
+    const newestStops = [...routeStops]
+      .sort((left, right) =>
+        getStopActivityTime(right) - getStopActivityTime(left)
+        || (right.routeSequence ?? right.routeOrder ?? 0) - (left.routeSequence ?? left.routeOrder ?? 0)
+      )
+      .filter(stop => !recentIds.has(stop.id));
+
+    return [...recent, ...newestStops].slice(0, 3);
+  }, [routeStops, recentStopIds, selectedStopId]);
   const driverStatus = activeDriver?.routeStatus === 'IN_PROGRESS'
     ? 'On route'
     : activeDriver?.isTracking
@@ -215,13 +241,17 @@ export default function MobileDispatchRouteUi({
           </div>
 
           <div className="mobile-dispatch-stops">
+            <div className="mobile-dispatch-recent-heading">
+              <strong>Recent stops</strong>
+              <button type="button" onClick={() => onNavigate('DELIVERIES')}>See more</button>
+            </div>
             {routeStops.length === 0 ? (
               <div className="mobile-dispatch-empty-stops">
                 <MapPin aria-hidden="true" />
                 <p>No stops on this route yet.</p>
                 <button type="button" onClick={onOpenAddStop}>Add the first stop</button>
               </div>
-            ) : routeStops.map((stop, index) => {
+            ) : recentRouteStops.map((stop, index) => {
               const status = getStopStatus(stop);
               const isCompleted = COMPLETED_STATUSES.has(status);
               const isSelected = stop.id === selectedStopId;

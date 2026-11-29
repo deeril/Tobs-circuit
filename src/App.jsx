@@ -1024,9 +1024,15 @@ const [authError, setAuthError] = useState('');
   const [supportError, setSupportError] = useState('');
   const [activeDriverId, setActiveDriverId] = useState('');
   const [selectedStopId, setSelectedStopId] = useState(null);
+  const [recentStopIds, setRecentStopIds] = useState([]);
   const [driverRouteDetailStopId, setDriverRouteDetailStopId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [dashboardSearchQuery, setDashboardSearchQuery] = useState('');
+
+  const rememberRecentStop = stopId => {
+    if (!stopId) return;
+    setRecentStopIds(previous => [stopId, ...previous.filter(id => id !== stopId)].slice(0, 3));
+  };
 
   useEffect(() => {
     if (!profileMenuOpen) return undefined;
@@ -5345,7 +5351,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                 selectedDriverId={activeDriverId}
                 selectedStopId={selectedStopId}
                 onDriverSelect={selectDriverToTrack}
-                onStopSelect={setSelectedStopId}
+                onStopSelect={stopId => {
+                  rememberRecentStop(stopId);
+                  setSelectedStopId(stopId);
+                }}
               />
             </div>
           )}
@@ -5365,6 +5374,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
             setSidebarCollapsed(false);
             setMobileSidebarOpen(true);
           }}
+          onRememberRide={rememberRecentStop}
         />
       ) : currentUser.role === 'ADMIN' && activeAdminView === 'LEGACY_ANALYTICS' ? (
       <main className="flex min-h-[42dvh] flex-1 flex-col overflow-y-auto bg-violet-50 p-4 text-slate-950 sm:p-6 md:min-h-0 md:p-8">
@@ -5559,6 +5569,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           stops={stops}
           routeStops={activeDriverStops}
           selectedStopId={selectedStopId}
+          recentStopIds={recentStopIds}
           routeMetrics={routeMetrics}
           routeSequenceSummary={routeSequenceSummary}
           routeSequenceSaving={routeSequenceSaving}
@@ -5587,8 +5598,14 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           onOpenAddStop={openAddStopModal}
           onOptimizeRoute={optimizeClosestToFarthest}
           onOpenRoute={launchMultiStopMapNav}
-          onSelectStop={setSelectedStopId}
-          onNavigateNext={stop => launchSingleStopMapNav(stop)}
+          onSelectStop={stopId => {
+            rememberRecentStop(stopId);
+            setSelectedStopId(stopId);
+          }}
+          onNavigateNext={stop => {
+            rememberRecentStop(stop.id);
+            launchSingleStopMapNav(stop);
+          }}
         />
       )}
       </>
