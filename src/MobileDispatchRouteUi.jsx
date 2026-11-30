@@ -57,7 +57,7 @@ export default function MobileDispatchRouteUi({
   onCloseMenu,
   onToggleMap,
   onNavigate,
-  onOpenRiderHistory,
+  onTrackRider,
   onOpenAddStop,
   onOptimizeRoute,
   onOpenRoute,
@@ -156,7 +156,7 @@ export default function MobileDispatchRouteUi({
                 key={driver.id}
                 className={`mobile-dispatch-driver-option${isSelected ? ' is-selected' : ''}`}
                 onClick={() => {
-                  onOpenRiderHistory(driver.id);
+                  onTrackRider(driver.id);
                   setDriverPickerOpen(false);
                 }}
               >

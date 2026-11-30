@@ -564,7 +564,7 @@ function decryptDriverApplication(encryptedPayload) {
   ]).toString('utf8'));
 }
 
-function validateDriverApplication(application, vehicleType) {
+export function validateDriverApplication(application, vehicleType) {
   const imageFields = ['driverPhoto', 'nextOfKinPhoto'];
   const isImage = value => {
     if (typeof value !== 'string') return false;
@@ -584,7 +584,6 @@ function validateDriverApplication(application, vehicleType) {
     return false;
   };
   const validPhone = value => /^\+?[0-9\s()-]{7,24}$/.test(cleanText(value, 40));
-  const normalizedName = value => cleanText(value, 100).replace(/\s+/g, ' ').toLowerCase();
   if (!application || typeof application !== 'object'
     || !cleanText(application.fullName, 100)
     || !validIdentityNumber(application.identityType, application.identityNumber)
@@ -603,9 +602,8 @@ function validateDriverApplication(application, vehicleType) {
     || application.termsAccepted !== true
     || application.termsVersion !== DRIVER_TERMS_VERSION
     || application.dataNoticeVersion !== DRIVER_DATA_NOTICE_VERSION
-    || normalizedName(application.termsSignature) !== normalizedName(application.fullName)
     || imageFields.some(field => !isImage(application[field]))) {
-    return 'Complete the required identity and contact details, provide both photos, attest to next-of-kin consent, read the data notice, and sign the current agreement using your full legal name.';
+    return 'Complete the required identity and contact details, provide both photos, attest to next-of-kin consent, and agree to both current onboarding documents.';
   }
   if (['CAR', 'MOTORCYCLE'].includes(vehicleType)
     && !cleanText(application.driverLicenseNumber, 64)) {
@@ -2225,7 +2223,7 @@ app.post('/api/auth/register-driver', rateLimit({ limit: 10 }), (request, respon
   return response.status(201).json({
     user: publicAccount,
     onboardingRequired: true,
-    message: 'Your account is ready. Complete your driver profile and sign the agreement to start receiving delivery offers.'
+    message: 'Your account is ready. Complete your driver profile and agree to both onboarding documents to start receiving delivery offers.'
   });
 });
 
@@ -2299,7 +2297,6 @@ app.put('/api/users/me/driver-application', requireUser, async (request, respons
     zone: cleanText(application.zone, 100),
     vehicle: cleanText(application.vehicle, 100),
     vehicleType,
-    termsSignature: cleanText(application.termsSignature, 100),
     termsAcceptedAt: now,
     termsVersion: DRIVER_TERMS_VERSION,
     dataNoticeAcceptedAt: now,
@@ -2307,6 +2304,7 @@ app.put('/api/users/me/driver-application', requireUser, async (request, respons
     nextOfKinConsentAt: now,
     profileCompletedAt: now
   };
+  delete savedApplication.termsSignature;
 
   try {
     await saveEncryptedDriverApplication(driver.id, savedApplication);

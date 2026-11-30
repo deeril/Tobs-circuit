@@ -11,6 +11,7 @@ const {
   default: app,
   getSessionLifetimeMs,
   signPricingQuote,
+  validateDriverApplication,
   verifyPricingQuote
 } = await import('../server.js');
 
@@ -42,6 +43,38 @@ describe('server route registration', () => {
     assert.ok(routes.includes('POST /api/admin/drivers/:id/messages'));
     assert.ok(routes.includes('GET /api/driver/business-admin/messages'));
     assert.ok(routes.includes('POST /api/driver/business-admin/messages'));
+  });
+
+  it('accepts driver onboarding without a typed signature but requires both agreements', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    const application = {
+      fullName: 'Test Rider',
+      identityType: 'NIN',
+      identityNumber: '12345678901',
+      motherName: 'Mother Name',
+      fatherName: 'Father Name',
+      phone: '+2348012345678',
+      nextOfKinName: 'Next Of Kin',
+      nextOfKinPhone: '+2348098765432',
+      nextOfKinIdentityType: 'NIN',
+      nextOfKinIdentityNumber: '10987654321',
+      residentialAddress: 'Lagos, Nigeria',
+      zone: 'Lagos',
+      vehicleType: 'BICYCLE',
+      nextOfKinConsent: true,
+      dataNoticeAccepted: true,
+      termsAccepted: true,
+      termsVersion: 'tobs-driver-rider-terms-2026-11-16-v1',
+      dataNoticeVersion: 'tobs-driver-data-notice-2026-11-16-v1',
+      driverPhoto: png,
+      nextOfKinPhoto: png
+    };
+
+    assert.equal(validateDriverApplication(application, 'BICYCLE'), '');
+    assert.match(
+      validateDriverApplication({ ...application, termsAccepted: false }, 'BICYCLE'),
+      /agree to both current onboarding documents/
+    );
   });
 
   it('links completed deliveries to a rider in the owning business and rejects active assignments', () => {

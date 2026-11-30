@@ -15,6 +15,8 @@ import DispatchCallControls from './DispatchCallControls.jsx';
 import MobileDispatchRouteUi from './MobileDispatchRouteUi.jsx';
 import driverTermsText from './driver-terms.md?raw';
 import { applyBusinessRiderLocation } from './dispatch-map-state.js';
+import { getHistoryRiderId } from './history-rider.js';
+import { getRiderTrackingStop } from './history-tracking.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 import {
   getAddressSuggestionDetails,
@@ -57,9 +59,10 @@ const EMPTY_DRIVER_APPLICATION = {
   nextOfKinPhoto: null,
   nextOfKinConsent: false,
   dataNoticeAccepted: false,
-  termsAccepted: false,
-  termsSignature: ''
+  termsAccepted: false
 };
+
+const DRIVER_DATA_NOTICE_TEXT = 'We collect your identity and contact details, photographs, vehicle information, next-of-kin details, agreement acceptance records, bank account details, and—only when you enable it—live location. These details are used for onboarding, identity and safety checks, emergency contact, delivery matching, operations, and payouts. Private identity, family, photo, and payout details are encrypted and are not included in the business-facing driver profile. Businesses can see your limited dispatch profile and live location while you are sharing location and eligible for nearby offers within 5 km of a business origin or delivery pickup. Your profile and payout details are accessible to you and authorized platform personnel for operational and payout purposes. Location sharing can be stopped from your dashboard; doing so removes you from live nearby discovery.';
 
 function VehicleTypeIcon({ vehicleType, className, style }) {
   const accent = style?.color || '#2866df';
@@ -122,12 +125,19 @@ const DRIVER_REGISTRATION_VEHICLES = [
 let csrfTokenCache = '';
 let csrfTokenRequest = null;
 
-function readImageAsDataUrl(file) {
+function readImageAsDataUrl(file, label) {
+  if (typeof Blob === 'undefined' || !(file instanceof Blob)) {
+    return Promise.reject(new Error(`Please choose the ${label} again.`));
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error('The selected photo could not be read.'));
-    reader.readAsDataURL(file);
+    reader.onerror = () => reject(new Error(`The ${label} could not be read. Please choose it again.`));
+    try {
+      reader.readAsDataURL(file);
+    } catch {
+      reject(new Error(`The ${label} could not be read. Please choose it again.`));
+    }
   });
 }
 const PREVIEW_ADDRESS_SUGGESTIONS = [
@@ -719,7 +729,6 @@ function RoutePlannerApp() {
     localStorage.setItem(ORG_LOGOS_STORAGE_KEY, JSON.stringify(orgLogoStore));
   }, [orgLogoStore]);
   const [activeAdminView, setActiveAdminView] = useState('ROUTES');
-  const [historyRiderRequest, setHistoryRiderRequest] = useState(null);
 const [registerForm, setRegisterForm] = useState(() => ({
   name: '',
   email: '',
@@ -734,6 +743,11 @@ const [registerForm, setRegisterForm] = useState(() => ({
 const [driverApplicationForm, setDriverApplicationForm] = useState(EMPTY_DRIVER_APPLICATION);
 const [driverApplicationSaving, setDriverApplicationSaving] = useState(false);
 const [driverApplicationError, setDriverApplicationError] = useState('');
+const [openDriverApplicationDocument, setOpenDriverApplicationDocument] = useState(null);
+const [driverApplicationDocumentDecisions, setDriverApplicationDocumentDecisions] = useState({
+  terms: null,
+  dataNotice: null
+});
 const [payoutForm, setPayoutForm] = useState({ bankName: '', bankAccountNumber: '' });
 const [payoutSaving, setPayoutSaving] = useState(false);
 const [payoutNotice, setPayoutNotice] = useState('');
@@ -1117,7 +1131,6 @@ const [authError, setAuthError] = useState('');
   const [deliveryBookingStopId, setDeliveryBookingStopId] = useState('');
   const [deliveryBookingSheetExpanded, setDeliveryBookingSheetExpanded] = useState(true);
   const [selectedBookingRiderId, setSelectedBookingRiderId] = useState('');
-  const [riderProfileReturnToFleet, setRiderProfileReturnToFleet] = useState(false);
   const [selectedRiderChatDeliveryId, setSelectedRiderChatDeliveryId] = useState('');
   const [selectedBookingRiderRouteStopId, setSelectedBookingRiderRouteStopId] = useState('');
   const [riderDirectoryFilter, setRiderDirectoryFilter] = useState('OUT_FOR_DELIVERY');
@@ -1650,25 +1663,27 @@ const [authError, setAuthError] = useState('');
     setCurrentLocationPoint(null);
     setActiveDriverId(driverId);
   };
-  const openFleetRiderProfile = driverId => {
+  const openRiderLiveTracking = (driverId, stopId) => {
+    const requestedStop = stops.find(stop => stop.id === stopId);
+    const stop = requestedStop || getRiderTrackingStop(stops, driverId);
+    const selectedRiderId = driverId || getHistoryRiderId(stop);
+    selectDriverToTrack(selectedRiderId || '');
+    setSelectedStopId(stop?.id || null);
+    setActiveAdminView('LIVE_TRACKING');
+    setShowDeliveryTypePicker(false);
+    setShowAddStopModal(false);
+    setShowDeliveryMap(false);
+    setShowCandidateMap(false);
+    setMapExpanded(false);
+    setMobileSidebarOpen(false);
+  };
+  const trackFleetRider = driverId => {
     const rider = bookingRiderSummaries.find(item => item.id === driverId);
     const firstActiveStop = rider?.activeDeliveryStops[0];
     if (currentUser?.role === 'ADMIN' && firstActiveStop?.deliveryVerificationRequired) {
       void retrieveDeliveryVerificationCode(firstActiveStop.id);
     }
-    setActiveDriverId(driverId);
-    setSelectedStopId(null);
-    setSelectedBookingRiderRouteStopId('');
-    setRiderProfileReturnToFleet(true);
-    setSelectedBookingRiderId(driverId);
-    setRiderDirectoryFilter('ALL');
-    setDeliveryBookingStep('RIDERS');
-    setDeliveryBookingSheetExpanded(true);
-    setShowDeliveryTypePicker(false);
-    setShowAddStopModal(false);
-    setShowDeliveryMap(true);
-    setMapExpanded(false);
-    setMobileSidebarOpen(false);
+    openRiderLiveTracking(driverId, firstActiveStop?.id);
   };
   const openStreetMapUrl = mapStop && !mapStopHasCoordinates
     ? openStreetMapSearchUrl(mapStop.address)
@@ -1897,13 +1912,17 @@ const [authError, setAuthError] = useState('');
 
   const handleDriverApplicationSubmit = async event => {
     event.preventDefault();
+    if (!driverApplicationForm.dataNoticeAccepted || !driverApplicationForm.termsAccepted) {
+      setDriverApplicationError('Please agree to both the driver data notice and Driver & Rider Terms to activate your account.');
+      return;
+    }
     setDriverApplicationSaving(true);
     setDriverApplicationError('');
     try {
       const application = {
         ...driverApplicationForm,
-        driverPhoto: await readImageAsDataUrl(driverApplicationForm.driverPhoto),
-        nextOfKinPhoto: await readImageAsDataUrl(driverApplicationForm.nextOfKinPhoto),
+        driverPhoto: await readImageAsDataUrl(driverApplicationForm.driverPhoto, 'driver photo'),
+        nextOfKinPhoto: await readImageAsDataUrl(driverApplicationForm.nextOfKinPhoto, 'next-of-kin photo'),
         termsVersion: DRIVER_TERMS_VERSION,
         dataNoticeVersion: DRIVER_DATA_NOTICE_VERSION
       };
@@ -1916,6 +1935,7 @@ const [authError, setAuthError] = useState('');
       });
       setCurrentUser(user);
       setDriverApplicationForm(EMPTY_DRIVER_APPLICATION);
+      setDriverApplicationDocumentDecisions({ terms: null, dataNotice: null });
       setPayoutNotice('');
     } catch (error) {
       setDriverApplicationError(error.message);
@@ -2529,7 +2549,6 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     setShowDeliveryTypePicker(false);
     setShowCandidateMap(false);
     setShowDeliveryMap(true);
-    setRiderProfileReturnToFleet(false);
     setDeliveryBookingStep('RIDE');
     setSelectedBookingRiderId('');
     setDeliveryBookingSheetExpanded(true);
@@ -4094,6 +4113,20 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     const updateApplication = (field, value) => {
       setDriverApplicationForm(previous => ({ ...previous, [field]: value }));
     };
+    const chooseApplicationDocument = (documentKey, accepted) => {
+      const field = documentKey === 'terms' ? 'termsAccepted' : 'dataNoticeAccepted';
+      updateApplication(field, accepted);
+      setDriverApplicationDocumentDecisions(previous => ({
+        ...previous,
+        [documentKey]: accepted
+      }));
+      setOpenDriverApplicationDocument(null);
+      setDriverApplicationError('');
+    };
+    const getDocumentDecisionLabel = documentKey => {
+      const decision = driverApplicationDocumentDecisions[documentKey];
+      return decision === true ? 'Agreed' : decision === false ? 'Declined' : 'Choose Agree or Decline';
+    };
     const handleApplicationPhoto = (field, file) => {
       if (!file) return;
       if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 1_500_000) {
@@ -4135,13 +4168,57 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     );
     return (
       <main className="min-h-dvh overflow-y-auto bg-slate-100 px-4 py-8 text-slate-900">
+        {openDriverApplicationDocument && createPortal(
+          <div className="fixed inset-0 z-[120] grid place-items-center bg-slate-950/60 p-3 sm:p-5">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="driver-application-document-title"
+              className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+            >
+              <header className="shrink-0 border-b border-slate-200 px-5 py-4 sm:px-7">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-violet-700">DropLag · English</p>
+                <h2 id="driver-application-document-title" className="mt-1 text-lg font-extrabold text-slate-900">
+                  {openDriverApplicationDocument === 'terms' ? 'Terms and Conditions' : 'Driver Data Notice'}
+                </h2>
+              </header>
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-7">
+                {openDriverApplicationDocument === 'terms'
+                  ? driverTermsText.split(/\n{2,}/).filter(paragraph => paragraph.trim()).map((paragraph, index) => {
+                    const heading = paragraph.trim().match(/^#{1,6}\s+(.+)$/);
+                    return heading
+                      ? <h3 key={index} className="mt-4 text-sm font-bold text-slate-900">{heading[1]}</h3>
+                      : <p key={index} className="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-slate-700">{paragraph.replace(/\*\*/g, '')}</p>;
+                  })
+                  : <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700">{DRIVER_DATA_NOTICE_TEXT}</p>}
+              </div>
+              <footer className="grid shrink-0 grid-cols-2 gap-3 border-t border-slate-200 bg-white px-5 py-4 sm:px-7">
+                <button
+                  type="button"
+                  onClick={() => chooseApplicationDocument(openDriverApplicationDocument, false)}
+                  className="rounded-xl border border-violet-300 px-4 py-3 text-xs font-extrabold text-violet-800 hover:bg-violet-50"
+                >
+                  Decline
+                </button>
+                <button
+                  type="button"
+                  onClick={() => chooseApplicationDocument(openDriverApplicationDocument, true)}
+                  className="rounded-xl bg-violet-700 px-4 py-3 text-xs font-extrabold text-white hover:bg-violet-800"
+                >
+                  Agree
+                </button>
+              </footer>
+            </section>
+          </div>,
+          document.body
+        )}
         <section className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white p-5 shadow-xl sm:p-8">
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="text-xs font-extrabold uppercase tracking-wide text-violet-700">Driver onboarding</p>
               <h1 className="mt-1 text-2xl font-black">Complete your driver profile</h1>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Your account is ready. Complete this private profile and sign the agreement to activate your driver profile and receive nearby offers.
+                Your account is ready. Complete this private profile and review both documents to activate your driver profile and receive nearby offers.
               </p>
             </div>
             <button type="button" onClick={handleLogout} className="shrink-0 rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
@@ -4243,37 +4320,38 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
 
             <section className="space-y-3 border-t border-slate-200 pt-5">
               <h2 className="text-sm font-extrabold text-slate-900">Terms and privacy</h2>
-              <details className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <summary className="cursor-pointer text-xs font-extrabold text-violet-800">Read the Driver & Rider Terms and Conditions Agreement</summary>
-                <pre className="mt-3 max-h-80 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-700">{driverTermsText}</pre>
-              </details>
-              <details className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <summary className="cursor-pointer text-xs font-extrabold text-violet-800">Read the driver data notice</summary>
-                <p className="mt-3 text-xs leading-relaxed text-slate-700">
-                  We collect your identity and contact details, photographs, vehicle information, next-of-kin details, agreement signature, bank account details, and—only when you enable it—live location. These details are used for onboarding, identity and safety checks, emergency contact, delivery matching, operations, and payouts. Private identity, family, photo, and payout details are encrypted and are not included in the business-facing driver profile. Businesses can see your limited dispatch profile and live location while you are sharing location and eligible for nearby offers within 5 km of a business origin or delivery pickup. Your profile and payout details are accessible to you and authorized platform personnel for operational and payout purposes. Location sharing can be stopped from your dashboard; doing so removes you from live nearby discovery.
-                </p>
-              </details>
-              <label className="flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
-                <input
-                  type="checkbox"
-                  required
-                  checked={driverApplicationForm.dataNoticeAccepted}
-                  onChange={event => updateApplication('dataNoticeAccepted', event.target.checked)}
-                  className="mt-0.5 h-4 w-4 accent-violet-700"
-                />
-                <span>I have read and understand the driver data notice.</span>
-              </label>
-              <label className="flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
-                <input
-                  type="checkbox"
-                  required
-                  checked={driverApplicationForm.termsAccepted}
-                  onChange={event => updateApplication('termsAccepted', event.target.checked)}
-                  className="mt-0.5 h-4 w-4 accent-violet-700"
-                />
-                <span>I have read and agree to the Driver & Rider Terms and Conditions Agreement.</span>
-              </label>
-              {textField('termsSignature', 'Type your full legal name as your signature')}
+              <div className="space-y-2">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => setOpenDriverApplicationDocument('terms')}
+                    className="w-full text-left text-xs font-extrabold text-violet-800"
+                  >
+                    Read the Driver & Rider Terms and Conditions Agreement
+                  </button>
+                  <p className={`mt-2 text-[10px] font-bold ${
+                    driverApplicationDocumentDecisions.terms === false ? 'text-rose-700' : 'text-slate-500'
+                  }`}>
+                    {getDocumentDecisionLabel('terms')}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => setOpenDriverApplicationDocument('dataNotice')}
+                    className="w-full text-left text-xs font-extrabold text-violet-800"
+                  >
+                    Read the driver data notice
+                  </button>
+                  <p className={`mt-2 text-[10px] font-bold ${
+                    driverApplicationDocumentDecisions.dataNotice === false ? 'text-rose-700' : 'text-slate-500'
+                  }`}>
+                    {getDocumentDecisionLabel('dataNotice')}
+                  </p>
+                </div>
+              </div>
             </section>
 
             {driverApplicationError && (
@@ -4448,9 +4526,9 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                       <div key={d.id} className="flex items-center gap-1">
                         <button
                           onClick={() => {
-                            openFleetRiderProfile(d.id);
+                            trackFleetRider(d.id);
                           }}
-                          aria-label={`View ${d.name}'s details and tracking`}
+                          aria-label={`Open live tracking for ${d.name}`}
                           className={`min-w-0 flex-1 p-2 rounded-lg text-left transition-all flex items-center justify-between border ${
                             isSelected
                               ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-bold'
@@ -5403,8 +5481,8 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           stops={stops}
           drivers={driversList}
           selectedStopId={selectedStopId}
-          historyRiderRequest={historyRiderRequest}
           now={clockNow}
+          activeRider={selectedMapRider || driversList.find(driver => driver.id === activeDriverId) || null}
           mapContent={(
             <div className="relative h-full w-full">
               <FleetMap
@@ -5660,18 +5738,13 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
             setActiveAdminView(view);
             setMobileSidebarOpen(false);
           }}
-          onOpenRiderHistory={driverId => {
-            selectDriverToTrack(driverId);
-            setHistoryRiderRequest({ riderId: driverId });
-            setActiveAdminView('DELIVERIES');
-            setMobileSidebarOpen(false);
-          }}
+          onTrackRider={(driverId, stopId) => openRiderLiveTracking(driverId, stopId)}
           onOpenAddStop={openAddStopModal}
           onOptimizeRoute={optimizeClosestToFarthest}
           onOpenRoute={launchMultiStopMapNav}
           onSelectStop={stopId => {
             rememberRecentStop(stopId);
-            setSelectedStopId(stopId);
+            openRiderLiveTracking(activeDriverId, stopId);
           }}
           onNavigateNext={stop => {
             rememberRecentStop(stop.id);
@@ -5764,14 +5837,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                 <div className="flex min-w-0 items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedBookingRiderId('');
-                      if (riderProfileReturnToFleet) {
-                        setShowDeliveryMap(false);
-                        setMapExpanded(false);
-                        setRiderProfileReturnToFleet(false);
-                      }
-                    }}
+                    onClick={() => setSelectedBookingRiderId('')}
                     aria-label="Back to rider list"
                     className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-slate-700 hover:bg-slate-100"
                   >
@@ -5864,7 +5930,6 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   onClick={() => {
                     setShowDeliveryMap(false);
                     setMapExpanded(false);
-                    setRiderProfileReturnToFleet(false);
                   }}
                   aria-label="Close delivery panel"
                   className="rounded-full border border-slate-200 p-2 text-slate-500 hover:bg-slate-50"
@@ -6785,15 +6850,11 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                             <button
                               type="button"
                               onClick={() => {
-                                setActiveDriverId(rider.id);
-                                setSelectedStopId(null);
-                                setShowAddStopModal(false);
-                                setShowCandidateMap(true);
-                                setMapExpanded(true);
+                                openRiderLiveTracking(rider.id);
                               }}
                               className="rounded-lg border border-slate-700 px-2 py-1.5 text-[9px] font-bold text-slate-300 hover:bg-slate-800"
                             >
-                              Show on map
+                              Live tracking
                             </button>
                           </div>
                         </article>

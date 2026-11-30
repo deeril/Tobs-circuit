@@ -18,6 +18,7 @@ import { ADMIN_NAV_ITEMS } from './adminNavigation.js';
 import DirectDriverChatPanel from './DirectDriverChatPanel.jsx';
 import DeliveryChatPanel from './DeliveryChatPanel.jsx';
 import { getHistoryRiderId } from './history-rider.js';
+import { getRiderTrackingStop } from './history-tracking.js';
 import './AdminDashboard.css';
 
 const FAILED_STATUSES = new Set(['FAILED', 'UNDELIVERED', 'DELIVERY_FAILED']);
@@ -502,9 +503,9 @@ export default function AdminDashboard({
   onNavigate,
   onOpenMenu,
   onTrackDriver,
+  activeRider,
   onRememberRide,
   onStopUpdate,
-  historyRiderRequest = null
 }) {
   const [selectedDelivery, setSelectedDelivery] = useState(null);
   const [historicalRiderId, setHistoricalRiderId] = useState('');
@@ -515,7 +516,6 @@ export default function AdminDashboard({
   const [trackingReturn, setTrackingReturn] = useState({ page: 'DELIVERIES', riderId: '' });
   const [recentlyViewedIds, setRecentlyViewedIds] = useState([]);
   const restoreRiderOnReturnRef = useRef(null);
-  const handledHistoryRiderRequestRef = useRef(null);
   const selectedDeliveryRiderId = selectedDelivery ? getHistoryRiderId(selectedDelivery) : '';
   const selectedDeliveryDriver = selectedDeliveryRiderId
     ? drivers.find(driver => driver.id === selectedDeliveryRiderId)
@@ -554,11 +554,14 @@ export default function AdminDashboard({
     setSelectedDelivery(stop);
   };
   const openRiderProfile = rider => {
-    const latestRide = stops
-      .filter(stop => getHistoryRiderId(stop) === rider.id)
-      .sort((a, b) => getRecentSortTime(b) - getRecentSortTime(a))[0];
+    const latestRide = getRiderTrackingStop(stops, rider.id);
     if (latestRide) rememberRide(latestRide);
-    setSelectedRiderId(rider.id);
+    setTrackingReturn({
+      page: page === 'OVERVIEW' ? 'OVERVIEW' : 'DELIVERIES',
+      riderId: rider.id
+    });
+    setSelectedRiderId('');
+    onTrackDriver(rider.id, latestRide?.id);
   };
   const linkHistoricalRider = async () => {
     if (!selectedDelivery || !historicalRiderId || linkingHistoricalRider) return;
@@ -582,17 +585,13 @@ export default function AdminDashboard({
     }
   };
   const openRideTracking = stop => {
-    if (!stop.assignedDriverId || isDelivered(stop)) {
-      openDelivery(stop);
-      return;
-    }
     rememberRide(stop);
     setTrackingReturn({
       page: page === 'OVERVIEW' ? 'OVERVIEW' : 'DELIVERIES',
       riderId: selectedRiderId
     });
     setSelectedRiderId('');
-    onTrackDriver(stop.assignedDriverId, stop.id);
+    onTrackDriver(getHistoryRiderId(stop), stop.id);
   };
   const navigate = view => {
     setSelectedRiderId('');
@@ -610,25 +609,40 @@ export default function AdminDashboard({
     setSelectedRiderId(restore?.page === page ? restore.riderId : '');
     setSelectedDelivery(null);
   }, [page]);
-  useEffect(() => {
-    if (page !== 'DELIVERIES' || !historyRiderRequest
-      || handledHistoryRiderRequestRef.current === historyRiderRequest) return;
-    handledHistoryRiderRequestRef.current = historyRiderRequest;
-    setSelectedRiderId(historyRiderRequest.riderId);
-  }, [historyRiderRequest, page]);
-
   const overview = page === 'OVERVIEW';
   const isFullMap = page === 'LIVE_TRACKING';
   const showHistory = page === 'DELIVERIES';
   const showDrivers = page === 'DRIVERS';
   const showAnalytics = page === 'ANALYTICS';
   const selectedTrackingDelivery = stops.find(stop => stop.id === selectedStopId) || null;
-  const selectedTrackingDriver = selectedTrackingDelivery
-    ? drivers.find(driver => driver.id === selectedTrackingDelivery.assignedDriverId)
-    : null;
+  const selectedTrackingDriverId = selectedTrackingDelivery
+    ? getHistoryRiderId(selectedTrackingDelivery)
+    : activeRider?.id;
+  const selectedTrackingDriver = drivers.find(driver => driver.id === selectedTrackingDriverId)
+    || (activeRider?.id === selectedTrackingDriverId ? activeRider : null);
   const selectedTrackingStatus = selectedTrackingDelivery
     ? formatRideStatus(selectedTrackingDelivery, selectedTrackingDriver)
     : '';
+  const selectedTrackingRides = selectedTrackingDriver
+    ? stops
+      .filter(stop => getHistoryRiderId(stop) === selectedTrackingDriver.id)
+      .sort((left, right) => getRecentSortTime(right) - getRecentSortTime(left))
+    : [];
+  const selectedTrackingDriverLocationTime = new Date(
+    selectedTrackingDriver?.locationUpdatedAt || ''
+  ).getTime();
+  const selectedTrackingDriverIsLive = Boolean(
+    selectedTrackingDriver?.isTracking
+    && Number.isFinite(selectedTrackingDriverLocationTime)
+    && now - selectedTrackingDriverLocationTime < 90_000
+  );
+  const selectedTrackingHasActiveAssignment = Boolean(
+    selectedTrackingDelivery?.assignedDriverId
+    && !isDelivered(selectedTrackingDelivery)
+    && !isFailed(selectedTrackingDelivery)
+    && String(selectedTrackingDelivery.dispatchStatus || selectedTrackingDelivery.status || '')
+      .toUpperCase() !== 'CANCELLED'
+  );
 
   return (
     <main className="tobs-admin-dashboard">
@@ -712,12 +726,57 @@ export default function AdminDashboard({
                 <div><dt>Pickup</dt><dd>{selectedTrackingDelivery.pickupAddress || selectedTrackingDelivery.pickupLocation || 'Pickup not provided'}</dd></div>
                 <div><dt>Rider</dt><dd>{selectedTrackingDriver?.name || 'Unassigned'}</dd></div>
                 <div><dt>Rider location</dt><dd>
-                  {selectedTrackingDriver && Number.isFinite(selectedTrackingDriver.lat) && Number.isFinite(selectedTrackingDriver.lng)
+                  {selectedTrackingDriverIsLive
+                    && Number.isFinite(selectedTrackingDriver.lat)
+                    && Number.isFinite(selectedTrackingDriver.lng)
                     ? `${selectedTrackingDriver.lat.toFixed(5)}, ${selectedTrackingDriver.lng.toFixed(5)}${selectedTrackingDriver.locationUpdatedAt ? ` · Updated ${formatRelativeTime(selectedTrackingDriver.locationUpdatedAt, now)}` : ''}`
                     : 'No shared location available'}
                 </dd></div>
               </dl>
-              {selectedTrackingDelivery.assignedDriverId && (
+              {!selectedTrackingDriver && (
+                <p className="admin-delivery-unassigned-note">
+                    This ride has no linked rider yet, so rider location, calls, and chat are unavailable.
+                </p>
+              )}
+              {selectedTrackingRides.length > 0 && (
+                <div className="admin-tracking-routes">
+                  <h3>Rider routes <span>{selectedTrackingRides.length}</span></h3>
+                  <div className="admin-history-list">
+                    {selectedTrackingRides.map(stop => (
+                      <button
+                        type="button"
+                        key={stop.id}
+                        className="admin-recent-ride"
+                        aria-current={stop.id === selectedTrackingDelivery.id ? 'true' : undefined}
+                        onClick={() => {
+                          rememberRide(stop);
+                          onTrackDriver(selectedTrackingDriver.id, stop.id);
+                        }}
+                      >
+                        <span>
+                          <strong>{stop.name || stop.customerName || 'Delivery'}</strong>
+                          <small>{stop.address || 'Destination not provided'}</small>
+                        </span>
+                        <span className={`admin-status-badge status-${getStopStatusLabel(stop).toLowerCase().replace(' ', '-')}`}>
+                          {getStopStatusLabel(stop)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {isDelivered(selectedTrackingDelivery)
+                && !getHistoryRiderId(selectedTrackingDelivery)
+                && !isPreviewSession && (
+                  <button
+                    type="button"
+                    className="admin-primary-button"
+                    onClick={() => openDelivery(selectedTrackingDelivery)}
+                  >
+                    Link this completed ride to its rider
+                  </button>
+                )}
+              {selectedTrackingHasActiveAssignment && (
                 <DeliveryChatPanel
                   key={selectedTrackingDelivery.id}
                   deliveryId={selectedTrackingDelivery.id}
@@ -725,6 +784,64 @@ export default function AdminDashboard({
                   request={request}
                   autoOpen
                   conversationTitle={`Chat with ${selectedTrackingDriver?.name || 'rider'}`}
+                />
+              )}
+              {!isPreviewSession
+                && !selectedTrackingHasActiveAssignment
+                && selectedTrackingDriver?.ownerAdminId === currentUser.id && (
+                  <DirectDriverChatPanel
+                    key={selectedTrackingDriver.id}
+                    driverId={selectedTrackingDriver.id}
+                    adminId={currentUser.id}
+                    currentUserId={currentUser.id}
+                    role="ADMIN"
+                    request={request}
+                  />
+                )}
+            </section>
+          )}
+          {!selectedTrackingDelivery && selectedTrackingDriver && (
+            <section className="admin-panel admin-tracking-details" aria-label="Rider contact">
+              <div className="admin-panel-heading">
+                <div><h2>{selectedTrackingDriver.name}</h2><p>{getRiderVehicleSummary(selectedTrackingDriver)}</p></div>
+                <span className={`admin-driver-status ${selectedTrackingDriverIsLive ? 'is-online' : ''}`}>
+                  <i />{selectedTrackingDriverIsLive ? 'Sharing location' : 'Location unavailable'}
+                </span>
+              </div>
+              {selectedTrackingRides.length > 0 && (
+                <div className="admin-tracking-routes">
+                  <h3>Rider routes <span>{selectedTrackingRides.length}</span></h3>
+                  <div className="admin-history-list">
+                    {selectedTrackingRides.map(stop => (
+                      <button
+                        type="button"
+                        key={stop.id}
+                        className="admin-recent-ride"
+                        onClick={() => {
+                          rememberRide(stop);
+                          onTrackDriver(selectedTrackingDriver.id, stop.id);
+                        }}
+                      >
+                        <span>
+                          <strong>{stop.name || stop.customerName || 'Delivery'}</strong>
+                          <small>{stop.address || 'Destination not provided'}</small>
+                        </span>
+                        <span className={`admin-status-badge status-${getStopStatusLabel(stop).toLowerCase().replace(' ', '-')}`}>
+                          {getStopStatusLabel(stop)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {!isPreviewSession && selectedTrackingDriver.ownerAdminId === currentUser.id && (
+                <DirectDriverChatPanel
+                  key={selectedTrackingDriver.id}
+                  driverId={selectedTrackingDriver.id}
+                  adminId={currentUser.id}
+                  currentUserId={currentUser.id}
+                  role="ADMIN"
+                  request={request}
                 />
               )}
             </section>
