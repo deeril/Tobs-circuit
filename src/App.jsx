@@ -17,6 +17,8 @@ import driverTermsText from './driver-terms.md?raw';
 import { applyBusinessRiderLocation } from './dispatch-map-state.js';
 import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
+import RiderDashboard from './RiderDashboard.jsx';
+import { getGeolocationFailure } from './rider-dashboard-utils.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 import {
   getAddressSuggestionDetails,
@@ -1098,6 +1100,9 @@ const [authError, setAuthError] = useState('');
   const [gpsPos, setGpsPos] = useState(null);
   const [gpsSpeed, setGpsSpeed] = useState(0);
   const [gpsStatus, setGpsStatus] = useState('Not sharing');
+  const [gpsErrorMessage, setGpsErrorMessage] = useState('');
+  const [availabilitySaving, setAvailabilitySaving] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState('');
   const [clockNow, setClockNow] = useState(() => Date.now());
   const lastLocationSyncRef = useRef(0);
   const watchIdRef = useRef(null);
@@ -1840,6 +1845,7 @@ const [authError, setAuthError] = useState('');
         body: JSON.stringify({ ...loginForm, remember: rememberLogin })
       });
       if (user.role === 'ADMIN') setActiveAdminView('ROUTES');
+      if (user.role === 'DRIVER') setShowDeliveryTypePicker(false);
       setCurrentUser(user);
       setAuthError('');
       setLoginForm({ email: '', password: '' });
@@ -2283,10 +2289,13 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
   const toggleRiderAvailability = async () => {
     if (currentUser?.role !== 'DRIVER') return;
     const isAvailable = !currentUser.isAvailable;
+    setAvailabilitySaving(true);
+    setAvailabilityError('');
     if (isPreviewSession) {
       const update = { isAvailable, availabilityUpdatedAt: new Date(clockNow).toISOString() };
       setCurrentUser(previous => previous ? { ...previous, ...update } : previous);
       setUsers(previous => previous.map(user => user.id === currentUser.id ? { ...user, ...update } : user));
+      setAvailabilitySaving(false);
       return;
     }
 
@@ -2299,7 +2308,9 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       setUsers(previous => previous.map(item => item.id === user.id ? user : item));
     } catch (error) {
       console.error('Could not update rider availability:', error);
-      window.alert(`Rider availability could not be updated: ${error.message}`);
+      setAvailabilityError(`Availability could not be updated: ${error.message}`);
+    } finally {
+      setAvailabilitySaving(false);
     }
   };
 
@@ -3003,6 +3014,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
   // --- LIVE GPS TRACKING SYSTEM ---
   const toggleGpsBroadcast = () => {
     if (isGpsActive) {
+      setGpsErrorMessage('');
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
@@ -3042,17 +3054,18 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     } else {
       if (isPreviewSession) {
         setGpsStatus('Unavailable in preview');
-        window.alert('Live GPS sharing requires a signed-in driver account connected to the dispatch service.');
+        setGpsErrorMessage('Live GPS sharing requires a signed-in rider account connected to dispatch.');
         return;
       }
       if (!navigator.geolocation || !window.isSecureContext) {
         setGpsStatus('HTTPS required for location');
-        window.alert('Live location requires a browser with location access over a secure HTTPS connection.');
+        setGpsErrorMessage('Live location needs a secure connection and a browser that supports location access.');
         return;
       }
 
       setIsGpsActive(true);
       setGpsStatus('Waiting for GPS signal');
+      setGpsErrorMessage('');
       gpsPositionRef.current = null;
       setGpsPos(null);
       lastLocationSyncRef.current = 0;
@@ -3067,6 +3080,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         };
         const locationUpdatedAt = new Date().toISOString();
         setGpsStatus('Sharing live location');
+        setGpsErrorMessage('');
         setGpsPos({ lat: location.lat, lng: location.lng });
         setGpsSpeed(location.speed);
         setCurrentUser(prev => prev ? { ...prev, ...location, locationUpdatedAt } : prev);
@@ -3107,19 +3121,16 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         },
         (err) => {
           console.error('GPS tracking error:', err);
-          setIsGpsActive(false);
-          setGpsStatus('GPS unavailable');
-          if (watchIdRef.current !== null) {
-            navigator.geolocation.clearWatch(watchIdRef.current);
-            watchIdRef.current = null;
-          }
+          const locationFailure = getGeolocationFailure(err);
+          setGpsStatus(locationFailure.status);
+          setGpsErrorMessage(locationFailure.message);
+          gpsPositionRef.current = null;
+          setGpsPos(null);
+          setGpsSpeed(0);
           if (locationHeartbeatRef.current !== null) {
             window.clearInterval(locationHeartbeatRef.current);
             locationHeartbeatRef.current = null;
           }
-          gpsPositionRef.current = null;
-          setGpsPos(null);
-          setGpsSpeed(0);
           setCurrentUser(prev => prev ? {
             ...prev,
             isTracking: false,
@@ -3137,7 +3148,13 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
               body: JSON.stringify({ isTracking: false })
             }).catch(error => console.error('Could not clear the driver live-location status:', error));
           }
-          window.alert(`Live location could not be shared: ${err.message}`);
+          if (locationFailure.retryable) return;
+
+          setIsGpsActive(false);
+          if (watchIdRef.current !== null) {
+              navigator.geolocation.clearWatch(watchIdRef.current);
+              watchIdRef.current = null;
+          }
         },
         { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
       );
@@ -4376,7 +4393,86 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
   return (
     <>
     {brandSplash}
-    <div className={`app-shell ${currentUser.role === 'ADMIN' ? 'admin-dashboard' : 'driver-dashboard'} ${currentUser.role === 'ADMIN' && activeAdminView === 'ROUTES' ? 'is-route-planner' : ''} flex h-dvh min-h-0 w-full flex-col overflow-y-auto bg-slate-950 font-sans text-slate-100 select-none md:flex-row md:overflow-hidden`}>
+    <div className={`app-shell ${currentUser.role === 'ADMIN' ? 'admin-dashboard' : 'driver-dashboard'} ${currentUser.role === 'ADMIN' && activeAdminView === 'ROUTES' ? 'is-route-planner' : ''} flex h-dvh min-h-0 w-full flex-col overflow-y-auto bg-slate-950 font-sans text-slate-100 ${currentUser.role === 'DRIVER' ? 'select-text' : 'select-none'} md:flex-row md:overflow-hidden`}>
+      {currentUser.role === 'DRIVER' ? (
+        <RiderDashboard
+          currentUser={currentUser}
+          logoUrl={currentOrgLogo}
+          now={clockNow}
+          routes={driverRouteStops}
+          offers={deliveryOffers}
+          selectedStopId={selectedStopId}
+          gpsActive={isGpsActive}
+          gpsStatus={gpsStatus}
+          gpsError={gpsErrorMessage}
+          availabilitySaving={availabilitySaving}
+          availabilityError={availabilityError}
+          dispatchProfileForm={dispatchProfileForm}
+          dispatchProfileSaving={dispatchProfileSaving}
+          dispatchProfileError={dispatchProfileError}
+          payoutForm={payoutForm}
+          payoutSaving={payoutSaving}
+          payoutError={payoutError}
+          payoutNotice={payoutNotice}
+          routeStatus={driverRouteStatus}
+          respondingOfferId={respondingOfferId}
+          isPreviewSession={isPreviewSession}
+          request={apiRequest}
+          admins={users.filter(user => user.role === 'ADMIN')}
+          mapContent={(
+            <div className="relative h-full w-full">
+              <FleetMap
+                center={mapCenter}
+                currentLocation={null}
+                followDriverLocation={mapDriverIsLive && mapDriverHasCoordinates}
+                drivers={mapDriverHasCoordinates ? [currentUser] : []}
+                stops={driverRouteStops}
+                now={clockNow}
+                selectedDriverId={currentUser.id}
+                selectedStopId={selectedStopId}
+                onDriverSelect={() => {}}
+                onStopSelect={setSelectedStopId}
+              />
+            </div>
+          )}
+          onLogout={handleLogout}
+          onOpenSupport={() => setSupportChatOpen(true)}
+          onToggleGps={toggleGpsBroadcast}
+          onToggleAvailability={toggleRiderAvailability}
+          onDispatchProfileChange={(field, value) => setDispatchProfileForm(previous => ({
+            ...previous,
+            [field]: value
+          }))}
+          onSaveDispatchProfile={saveDispatchProfile}
+          onPayoutChange={(field, value) => setPayoutForm(previous => ({
+            ...previous,
+            [field]: value
+          }))}
+          onSavePayout={handlePayoutSubmit}
+          onSetRouteStatus={status => {
+            setDriverRouteStatus(currentUser.id, status, driverRouteStopCount);
+            if (status === 'IN_PROGRESS' && !isGpsActive) toggleGpsBroadcast();
+          }}
+          onRespondToOffer={respondToDeliveryOffer}
+          onSelectStop={stop => {
+            rememberRecentStop(stop.id);
+            setSelectedStopId(stop.id);
+          }}
+          onConfirmPickup={confirmDeliveryPickup}
+          onMarkDelivered={stop => {
+            setCustomerName('');
+            setCustomerPhoto('');
+            setPhotoError('');
+            setPodError('');
+            setSignatureCaptured(false);
+            setDeliveryCodeInput('');
+            setDriverNotes('');
+            setPodStop(stop);
+          }}
+          onOpenNavigation={stop => launchSingleStopMapNav(stop)}
+        />
+      ) : (
+      <>
       {currentUser.role === 'ADMIN' && mobileSidebarOpen && (
         <button
           type="button"
@@ -5754,6 +5850,8 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       )}
       </>
       ))}
+      </>
+      )}
 
       {showDeliveryMap && (
         <section
@@ -6549,7 +6647,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       )}
 
       {/* --- BUSINESS DELIVERY HOME --- */}
-      {showDeliveryTypePicker && (
+      {currentUser.role === 'ADMIN' && showDeliveryTypePicker && (
         <div
           className="customer-booking-home"
           role="dialog"
