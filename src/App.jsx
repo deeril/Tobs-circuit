@@ -1149,7 +1149,6 @@ const [authError, setAuthError] = useState('');
   const [dispatchMapRiders, setDispatchMapRiders] = useState([]);
   const [dispatchMapError, setDispatchMapError] = useState('');
   const [marketplaceResult, setMarketplaceResult] = useState({ key: '', drivers: [] });
-  const [marketplaceError, setMarketplaceError] = useState('');
   const [routeSequenceSaving, setRouteSequenceSaving] = useState(false);
   const [routeSequenceSummary, setRouteSequenceSummary] = useState(null);
   const [deliverySearchFeedback, setDeliverySearchFeedback] = useState(null);
@@ -1207,7 +1206,6 @@ const [authError, setAuthError] = useState('');
     deadlineAt: ''
   });
   const [deliveryAddresses, setDeliveryAddresses] = useState(() => [createDeliveryAddressDraft()]);
-  const activeDeliveryAddress = deliveryAddresses[deliveryAddresses.length - 1];
   const [pickupLocationLoading, setPickupLocationLoading] = useState(false);
   const [pickupLocationError, setPickupLocationError] = useState('');
   const selectedDeliveryType = DELIVERY_TYPES.find(
@@ -1230,10 +1228,6 @@ const [authError, setAuthError] = useState('');
       })
       .slice(0, 3);
   }, [stops]);
-  const [driverNameQuery, setDriverNameQuery] = useState('');
-  const [isDriverSuggestionOpen, setIsDriverSuggestionOpen] = useState(false);
-  const [riderDiscoveryZone, setRiderDiscoveryZone] = useState('ALL');
-  const [riderDistanceSort, setRiderDistanceSort] = useState('NEAREST');
   const [showStopDistances, setShowStopDistances] = useState(false);
   const [routeOrigins, setRouteOrigins] = useState(() => {
     const saved = localStorage.getItem('lagos_circuit_route_origins');
@@ -1286,10 +1280,8 @@ const [authError, setAuthError] = useState('');
           key: marketplaceResultKey,
           drivers: Array.isArray(drivers) ? drivers : []
         });
-        setMarketplaceError('');
       } catch (error) {
         console.error('Could not refresh nearby marketplace drivers:', error);
-        if (!cancelled) setMarketplaceError(`Nearby driver search is unavailable: ${error.message}`);
       } finally {
         refreshing = false;
       }
@@ -1339,19 +1331,6 @@ const [authError, setAuthError] = useState('');
   const driversList = useMemo(() => {
     return users.filter(u => u.role === 'DRIVER');
   }, [users]);
-  const driverSuggestions = useMemo(() => {
-    const query = driverNameQuery.trim().toLowerCase();
-    return driversList.filter(driver => {
-      const vehicleTypeMatches = !newStopForm.requiredVehicleType
-        || String(driver.vehicleType || driver.vehicle_type || '').toUpperCase() === newStopForm.requiredVehicleType;
-      return vehicleTypeMatches && (
-        !query ||
-        driver.name.toLowerCase().includes(query) ||
-        driver.email.toLowerCase().includes(query) ||
-        (driver.zone || '').toLowerCase().includes(query)
-      );
-    });
-  }, [driversList, driverNameQuery, newStopForm.requiredVehicleType]);
   const nearbyAvailableRiders = useMemo(() => {
     const pickup = Number.isFinite(newStopForm.pickupLat) && Number.isFinite(newStopForm.pickupLng)
       ? { lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }
@@ -1406,8 +1385,6 @@ const [authError, setAuthError] = useState('');
           stop.assignedDriverId === driver.id
           && !unavailableStatuses.has(String(stop.status || '').toUpperCase())
         );
-        const zoneMatches = riderDiscoveryZone === 'ALL'
-          || String(current.zone || '').trim().toLowerCase() === riderDiscoveryZone.toLowerCase();
         const vehicleTypeMatches = !newStopForm.requiredVehicleType
           || String(current.vehicleType || current.vehicle_type || '').toUpperCase() === newStopForm.requiredVehicleType;
         const withinSearchRadius = searchPoints.some(point =>
@@ -1419,7 +1396,6 @@ const [authError, setAuthError] = useState('');
           && locationIsFresh
           && withinSearchRadius
           && !hasActiveDelivery
-          && zoneMatches
           && vehicleTypeMatches;
       })
       .map(driver => {
@@ -1437,13 +1413,10 @@ const [authError, setAuthError] = useState('');
           etaMinutes: Math.max(1, Math.ceil((distanceKm / 20) * 60))
         };
       })
-      .sort((left, right) => riderDistanceSort === 'FARTHEST'
-        ? right.distanceKm - left.distanceKm
-        : left.distanceKm - right.distanceKm);
+      .sort((left, right) => left.distanceKm - right.distanceKm);
   }, [
     clockNow, currentUser?.id, dispatchMapRiders, driversList, marketplaceDrivers, newStopForm.pickupLat,
-    newStopForm.pickupLng, newStopForm.requiredVehicleType, riderDiscoveryZone,
-    riderDistanceSort, routeOriginCoordinates, stops
+    newStopForm.pickupLng, newStopForm.requiredVehicleType, routeOriginCoordinates, stops
   ]);
   const bookingRiders = useMemo(() => {
     const ridersById = new Map(driversList.map(driver => [driver.id, driver]));
@@ -2403,7 +2376,6 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     setShowDeliveryMap(false);
     setMapExpanded(false);
     const assignedDriverId = currentUser.role === 'DRIVER' ? currentUser.id : '';
-    const assignedDriver = driversList.find(driver => driver.id === assignedDriverId);
     const pickupAddress = routeOriginAddress.trim();
     const pickupCoordinates = routeOriginCoordinates[currentUser.id]
       || (() => {
@@ -2419,8 +2391,6 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       pickupLat: pickupCoordinates.lat,
       pickupLng: pickupCoordinates.lng
     }));
-    setDriverNameQuery(assignedDriver?.name || '');
-    setIsDriverSuggestionOpen(false);
     setShowAddStopModal(false);
     setShowDeliveryTypePicker(true);
   };
@@ -2520,6 +2490,51 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     ));
   };
 
+  const addDeliveryAddress = () => {
+    if (deliveryAddresses.length >= MAX_DELIVERY_ADDRESSES) return;
+    const hasIncompleteAddress = deliveryAddresses.some(destination =>
+      !destination.address.trim()
+      || !Number.isFinite(destination.lat)
+      || !Number.isFinite(destination.lng)
+      || !destination.receiverPhone.trim()
+    );
+    if (hasIncompleteAddress) {
+      setDeliveryOfferError('Complete the current delivery address and recipient phone before adding another stop.');
+      return;
+    }
+    setDeliveryOfferError('');
+    setDeliveryAddresses(previous => [...previous, createDeliveryAddressDraft()]);
+  };
+
+  const removeDeliveryAddress = id => {
+    if (deliveryAddresses.length <= 1) return;
+    setDeliveryAddresses(previous => previous.filter(destination => destination.id !== id));
+  };
+
+  const swapPickupAndFirstDestination = () => {
+    const firstDestination = deliveryAddresses[0];
+    if (!firstDestination) return;
+    const pickup = {
+      address: newStopForm.pickupAddress,
+      lat: newStopForm.pickupLat,
+      lng: newStopForm.pickupLng
+    };
+    setNewStopForm(previous => ({
+      ...previous,
+      pickupAddress: firstDestination.address,
+      pickupLat: firstDestination.lat,
+      pickupLng: firstDestination.lng
+    }));
+    updateDeliveryAddress(firstDestination.id, pickup.address, pickup);
+    setRouteOrigins(previous => ({ ...previous, [currentUser.id]: firstDestination.address }));
+    setRouteOriginCoordinates(previous => ({
+      ...previous,
+      [currentUser.id]: Number.isFinite(firstDestination.lat) && Number.isFinite(firstDestination.lng)
+        ? { lat: firstDestination.lat, lng: firstDestination.lng }
+        : null
+    }));
+  };
+
   const openManualDeliveryForm = () => {
     setDeliveryOfferError('');
     setShowDeliveryMap(false);
@@ -2546,29 +2561,6 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     setMapExpanded(false);
     setShowDeliveryTypePicker(false);
     setShowAddStopModal(true);
-  };
-
-  const openDeliveryMap = () => {
-    const hasIncompleteDestination = deliveryAddresses.length === 0
-      || deliveryAddresses.some(destination =>
-        !destination.address.trim()
-        || !Number.isFinite(destination.lat)
-        || !Number.isFinite(destination.lng)
-      );
-    if (!newStopForm.pickupAddress.trim() || hasIncompleteDestination) {
-      setDeliveryOfferError('Enter every delivery address and select each from the suggestions before viewing the route.');
-      return;
-    }
-
-    setDeliveryOfferError('');
-    setShowAddStopModal(false);
-    setShowDeliveryTypePicker(false);
-    setShowCandidateMap(false);
-    setShowDeliveryMap(true);
-    setDeliveryBookingStep('RIDE');
-    setSelectedBookingRiderId('');
-    setDeliveryBookingSheetExpanded(true);
-    setMapExpanded(true);
   };
 
   const requestRidersForStop = async (stop, riderId = '') => {
@@ -2752,6 +2744,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     }
 
     if (findRider) {
+      setShowDeliveryMap(true);
+      setShowAddStopModal(false);
+      setShowCandidateMap(false);
+      setMapExpanded(true);
       setDeliveryBookingStopId(stopPayloads[0].id);
       setDeliveryBookingStep('SEARCHING');
       setDeliveryBookingSheetExpanded(true);
@@ -2864,7 +2860,6 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         deadlineAt: ''
       });
       setDeliveryAddresses([createDeliveryAddressDraft()]);
-      setDriverNameQuery(driversList.find(driver => driver.id === activeDriverId)?.name || '');
       setShowAddStopModal(false);
       if (!findRider) {
         setShowDeliveryMap(false);
@@ -6787,413 +6782,203 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       )}
 
       {showAddStopModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:p-4">
-          <div className="max-h-[calc(100dvh-1rem)] w-full max-w-lg space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain rounded-3xl border border-slate-800 bg-slate-900 p-4 text-xs shadow-2xl sm:max-h-[90dvh] sm:p-6">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-100 flex items-center space-x-1.5">
-                <Plus className="w-4 h-4 text-emerald-400" />
-                <span>Add {selectedDeliveryType?.label || ''} Stop Manually</span>
-              </h3>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddStopModal(false);
-                    setShowDeliveryTypePicker(true);
-                  }}
-                  className="rounded-lg border border-slate-700 px-2 py-1 text-[9px] font-bold text-slate-300 hover:bg-slate-800"
-                >
-                  Change type
-                </button>
-                <button onClick={() => setShowAddStopModal(false)} aria-label="Close add stop form" className="text-slate-400 hover:text-white">
-                  <XCircle className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
+        <section className="customer-route-entry" aria-label="Plan delivery route">
+          <header className="customer-route-entry-header">
+            <button
+              type="button"
+              onClick={() => setShowAddStopModal(false)}
+              aria-label="Close route entry"
+              className="customer-route-close"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <h2>Route</h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddStopModal(false);
+                setShowDeliveryTypePicker(true);
+              }}
+              className="customer-route-type"
+              aria-label={`Change delivery type${selectedDeliveryType ? `, currently ${selectedDeliveryType.label}` : ''}`}
+            >
+              {selectedDeliveryType?.label || 'Delivery'}
+            </button>
+          </header>
 
-            <div className="space-y-3">
-              <div>
-                <label className="mb-1 block font-semibold text-slate-400">Pickup location</label>
-                <button
-                  type="button"
-                  onClick={useCurrentLocationForPickup}
-                  disabled={pickupLocationLoading}
-                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 text-xs font-bold text-violet-800 disabled:cursor-wait disabled:opacity-60"
-                >
-                  <Target className="h-4 w-4" aria-hidden="true" />
-                  <span>{pickupLocationLoading ? 'Getting your location…' : 'Use my current location'}</span>
-                </button>
-                {newStopForm.pickupAddress.trim() && (
-                  <p className="mt-1.5 break-words text-[10px] text-slate-300">
-                    {newStopForm.pickupAddress}
-                  </p>
-                )}
-                {pickupLocationError && (
-                  <>
-                    <p role="alert" className="mt-1 text-[10px] font-semibold text-rose-300">
-                      {pickupLocationError}
-                    </p>
-                    <AddressAutocomplete
-                      value={newStopForm.pickupAddress}
-                      onChange={pickupAddress => setNewStopForm(previous => ({
+          <div className="customer-route-entry-scroll">
+            <div className="customer-route-location-card">
+              <div className="customer-route-address-list">
+                <div className="customer-route-address-row">
+                  <span className="customer-route-indicator customer-route-indicator-pickup" aria-hidden="true" />
+                  <AddressAutocomplete
+                    id="business-delivery-pickup"
+                    value={newStopForm.pickupAddress}
+                    onChange={pickupAddress => setNewStopForm(previous => ({
+                      ...previous,
+                      pickupAddress,
+                      pickupLat: null,
+                      pickupLng: null
+                    }))}
+                    onSelect={(pickupAddress, location) => {
+                      setPickupLocationError('');
+                      setNewStopForm(previous => ({
                         ...previous,
                         pickupAddress,
-                        pickupLat: null,
-                        pickupLng: null
-                      }))}
-                      onSelect={(pickupAddress, location) => {
-                        setPickupLocationError('');
-                        setNewStopForm(previous => ({
-                          ...previous,
-                          pickupAddress,
-                          pickupLat: location.lat,
-                          pickupLng: location.lng
-                        }));
-                        setRouteOrigins(previous => ({ ...previous, [currentUser.id]: pickupAddress }));
-                        setRouteOriginCoordinates(previous => ({ ...previous, [currentUser.id]: location }));
-                      }}
-                      placeholder="Search for a pickup address instead"
-                      inputClassName="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
-                      proximity={{ lat: currentLocationPoint?.lat, lng: currentLocationPoint?.lng }}
-                    />
-                  </>
-                )}
-              </div>
-
-              <section className="space-y-3 rounded-xl border border-slate-700 bg-slate-950 p-2.5">
-                <div>
-                  <label
-                    htmlFor={`business-delivery-destination-${activeDeliveryAddress.id}`}
-                    className="mb-1 block font-semibold text-slate-400"
-                  >
-                    Delivery Address
-                  </label>
-                  <AddressAutocomplete
-                    id={`business-delivery-destination-${activeDeliveryAddress.id}`}
-                    value={activeDeliveryAddress.address}
-                    onChange={address => updateDeliveryAddress(activeDeliveryAddress.id, address)}
-                    onSelect={(address, location) =>
-                      updateDeliveryAddress(activeDeliveryAddress.id, address, location)
-                    }
-                    proximity={{ lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }}
-                    placeholder="Search and select a delivery address"
-                    inputClassName="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor={`business-delivery-phone-${activeDeliveryAddress.id}`} className="mb-1 block font-semibold text-slate-400">
-                    Receiver Phone Number <span className="text-rose-300">(required)</span>
-                  </label>
-                  <input
-                    id={`business-delivery-phone-${activeDeliveryAddress.id}`}
-                    type="tel"
-                    autoComplete="tel"
-                    value={activeDeliveryAddress.receiverPhone}
-                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'receiverPhone', event.target.value)}
-                    placeholder="e.g. +234 801 234 5678"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
-                  />
-                  <p className="mt-1 text-[9px] text-slate-500">
-                    A unique delivery code is generated after saving. Share it privately with the recipient.
-                  </p>
-                </div>
-                <div>
-                  <label
-                    htmlFor={`business-delivery-email-${activeDeliveryAddress.id}`}
-                    className="mb-1 block font-semibold text-slate-400"
-                  >
-                    Email <span className="text-slate-500">(optional)</span>
-                  </label>
-                  <input
-                    id={`business-delivery-email-${activeDeliveryAddress.id}`}
-                    type="email"
-                    autoComplete="email"
-                    value={activeDeliveryAddress.receiverEmail || ''}
-                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'receiverEmail', event.target.value)}
-                    placeholder="recipient@example.com"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
-                  />
-                </div>
-              </section>
-
-              {currentUser.role === 'ADMIN' && (
-                <section className="rounded-xl border border-slate-700 bg-slate-950 p-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h4 className="font-bold text-slate-200">
-                        Nearby available {selectedDeliveryType?.label.toLowerCase()} riders
-                      </h4>
-                      <p className="mt-1 text-[9px] leading-relaxed text-slate-400">
-                        Available {selectedDeliveryType?.description.toLowerCase()} drivers with a fresh location and no active route are shown when they are within 5 km of this pickup or your business origin.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    <select
-                      aria-label="Filter available riders by zone"
-                      value={riderDiscoveryZone}
-                      onChange={event => setRiderDiscoveryZone(event.target.value)}
-                      className="min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-200"
-                    >
-                      <option value="ALL">All zones</option>
-                      {[...new Set([...driversList, ...dispatchMapRiders, ...marketplaceDrivers]
-                        .map(driver => String(driver.zone || '').trim())
-                        .filter(Boolean))]
-                        .sort((left, right) => left.localeCompare(right))
-                        .map(zone => <option key={zone} value={zone}>{zone}</option>)}
-                    </select>
-                    <select
-                      aria-label="Sort drivers by distance from the nearest search point"
-                      value={riderDistanceSort}
-                      onChange={event => setRiderDistanceSort(event.target.value)}
-                      className="min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-200"
-                    >
-                      <option value="NEAREST">Closest first</option>
-                      <option value="FARTHEST">Farthest first</option>
-                    </select>
-                  </div>
-                  {marketplaceError && marketplaceQueryString && (
-                    <p role="status" className="mt-2 text-[10px] font-semibold text-amber-300">{marketplaceError}</p>
-                  )}
-                  {nearbyAvailableRiders.length > 0 ? (
-                    <div className="mt-3 space-y-2">
-                      {nearbyAvailableRiders.map((rider, index) => (
-                        <article key={rider.id} className="rounded-lg border border-slate-800 bg-slate-900 p-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="truncate text-[11px] font-bold text-slate-100">
-                                <span className="mr-1 text-emerald-300">#{index + 1}</span>{rider.name}
-                              </p>
-                              <p className="truncate text-[9px] text-slate-400">
-                                {rider.vehicle || 'Vehicle not listed'} · {rider.zone || 'Zone not listed'}
-                              </p>
-                            </div>
-                            <p className="shrink-0 text-right text-[9px] font-semibold text-emerald-300">
-                              {rider.distanceKm.toFixed(1)} km · ~{rider.etaMinutes} min
-                            </p>
-                          </div>
-                          <div className="mt-2 flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setNewStopForm(previous => ({ ...previous, assignedDriverId: rider.id }));
-                                setDriverNameQuery(rider.name);
-                              }}
-                              className="flex-1 rounded-lg bg-emerald-500/15 px-2 py-1.5 text-[9px] font-bold text-emerald-300 hover:bg-emerald-500/25"
-                            >
-                              Select rider
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                openRiderLiveTracking(rider.id);
-                              }}
-                              className="rounded-lg border border-slate-700 px-2 py-1.5 text-[9px] font-bold text-slate-300 hover:bg-slate-800"
-                            >
-                              Live tracking
-                            </button>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="mt-3 rounded-lg bg-slate-900 p-2.5 text-[10px] text-slate-400">
-                      {Number.isFinite(newStopForm.pickupLat) && Number.isFinite(newStopForm.pickupLng)
-                        ? 'No nearby drivers match this delivery type and zone. Drivers must be available and sharing a location updated within the last 90 seconds.'
-                        : 'Select the pickup address from the suggestions to search and rank drivers by distance.'}
-                    </p>
-                  )}
-                  <p className="mt-2 text-[9px] text-slate-500">
-                    Map pins are numbered in the same order as this list. Distance is straight-line; arrival time is an estimate, not a routed ETA.
-                  </p>
-                </section>
-              )}
-
-              {currentUser.role === 'ADMIN' && (
-                <div className="relative">
-                  <label htmlFor="stop-driver-search" className="mb-1 block font-semibold text-slate-400">
-                    Preferred driver (optional)
-                  </label>
-                  <input
-                    id="stop-driver-search"
-                    type="text"
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded={isDriverSuggestionOpen}
-                    aria-controls="stop-driver-suggestions"
-                    value={driverNameQuery}
-                    onFocus={() => setIsDriverSuggestionOpen(true)}
-                    onBlur={() => window.setTimeout(() => setIsDriverSuggestionOpen(false), 150)}
-                    onChange={event => {
-                      setDriverNameQuery(event.target.value);
-                      setNewStopForm(prev => ({ ...prev, assignedDriverId: '' }));
-                      setIsDriverSuggestionOpen(true);
+                        pickupLat: location.lat,
+                        pickupLng: location.lng
+                      }));
+                      setRouteOrigins(previous => ({ ...previous, [currentUser.id]: pickupAddress }));
+                      setRouteOriginCoordinates(previous => ({ ...previous, [currentUser.id]: location }));
                     }}
-                    placeholder="Type a driver's name"
-                    autoComplete="off"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
+                    placeholder="Pickup location"
+                    inputClassName="customer-route-address-input"
+                    proximity={{ lat: currentLocationPoint?.lat, lng: currentLocationPoint?.lng }}
                   />
-                  {isDriverSuggestionOpen && (
-                    <div
-                      id="stop-driver-suggestions"
-                      role="listbox"
-                      className="absolute z-30 mt-1 max-h-40 w-full overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-xl"
-                    >
-                      {driverSuggestions.length > 0 ? driverSuggestions.map(driver => (
-                        <button
-                          key={driver.id}
-                          type="button"
-                          role="option"
-                          aria-selected={newStopForm.assignedDriverId === driver.id}
-                          onMouseDown={event => event.preventDefault()}
-                          onClick={() => {
-                            setNewStopForm(prev => ({ ...prev, assignedDriverId: driver.id }));
-                            setDriverNameQuery(driver.name);
-                            setIsDriverSuggestionOpen(false);
-                          }}
-                          className="block w-full border-b border-slate-800 px-3 py-2 text-left last:border-0 hover:bg-slate-800"
-                        >
-                          <span className="block text-slate-200">{driver.name}</span>
-                          <span className="block text-[10px] text-slate-500">{driver.zone || driver.email}</span>
-                        </button>
-                      )) : (
-                        <p className="px-3 py-2 text-[10px] text-slate-400">
-                          {driversList.length ? 'No matching drivers found.' : 'No drivers are registered yet.'}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                  <p className="mt-1 text-[9px] text-slate-500">
-                    {newStopForm.assignedDriverId
-                      ? 'The selected driver receives an offer and must accept before assignment.'
-                      : 'Leave empty to offer this delivery to all eligible nearby drivers.'}
-                  </p>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">Priority</label>
-                  <select
-                    value={newStopForm.priority}
-                    onChange={(e) => setNewStopForm(prev => ({ ...prev, priority: e.target.value }))}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
+                  <button
+                    type="button"
+                    onClick={useCurrentLocationForPickup}
+                    disabled={pickupLocationLoading}
+                    aria-label="Use my current location as pickup"
+                    title="Use my current location"
+                    className="customer-route-location-button"
                   >
-                    <option value="NORMAL">Normal</option>
-                    <option value="HIGH">High</option>
-                    <option value="URGENT">Urgent</option>
-                  </select>
+                    <Target className="h-5 w-5" aria-hidden="true" />
+                  </button>
                 </div>
+                {pickupLocationError && <p role="alert" className="customer-route-error">{pickupLocationError}</p>}
 
-                <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">Packages for this trip</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={newStopForm.packages}
-                    onChange={(e) => setNewStopForm(prev => ({
-                      ...prev,
-                      packages: e.target.value === '' ? '' : Number(e.target.value)
-                    }))}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
+                {deliveryAddresses.map((destination, index) => (
+                  <div className="customer-route-address-row" key={destination.id}>
+                    <span className="customer-route-indicator customer-route-indicator-dropoff" aria-hidden="true" />
+                    <AddressAutocomplete
+                      id={`business-delivery-destination-${destination.id}`}
+                      value={destination.address}
+                      onChange={address => updateDeliveryAddress(destination.id, address)}
+                      onSelect={(address, location) => updateDeliveryAddress(destination.id, address, location)}
+                      proximity={{ lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }}
+                      placeholder={index === 0 ? 'Delivery address' : `Delivery stop ${index + 1}`}
+                      inputClassName="customer-route-address-input"
+                    />
+                    {deliveryAddresses.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => removeDeliveryAddress(destination.id)}
+                        aria-label={`Remove delivery stop ${index + 1}`}
+                        className="customer-route-remove-button"
+                      >
+                        <X className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
 
-              <div>
-                <label className="block text-slate-400 mb-1 font-semibold">Latest delivery time</label>
-                <input
-                  type="datetime-local"
-                  value={newStopForm.deadlineAt}
-                  onChange={event => setNewStopForm(previous => ({ ...previous, deadlineAt: event.target.value }))}
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                />
-                <p className="mt-1 text-[9px] text-slate-500">
-                  A deadline is required before this delivery can be grouped with other orders.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">Package description</label>
-                  <input
-                    type="text"
-                    maxLength={160}
-                    value={newStopForm.packageDescription}
-                    onChange={event => setNewStopForm(previous => ({ ...previous, packageDescription: event.target.value }))}
-                    placeholder="Optional"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">Package size</label>
-                  <select
-                    value={newStopForm.packageSize}
-                    onChange={event => setNewStopForm(previous => ({ ...previous, packageSize: event.target.value }))}
-                    className="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  >
-                    <option value="">Not specified</option>
-                    <option value="SMALL">Small</option>
-                    <option value="MEDIUM">Medium</option>
-                    <option value="LARGE">Large</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">Weight (kg)</label>
-                  <input
-                    type="number"
-                    min="0.1"
-                    max="500"
-                    step="0.1"
-                    value={newStopForm.packageWeightKg}
-                    onChange={event => setNewStopForm(previous => ({
-                      ...previous,
-                      packageWeightKg: event.target.value === '' ? '' : Number(event.target.value)
-                    }))}
-                    placeholder="Optional"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">Proposed rider earnings (NGN)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="1000000"
-                    step="50"
-                    value={newStopForm.riderEarningsNgn}
-                    onChange={event => setNewStopForm(previous => ({
-                      ...previous,
-                      riderEarningsNgn: event.target.value === '' ? '' : Number(event.target.value)
-                    }))}
-                    placeholder="Optional"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {deliveryOfferError && (
-                <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-[10px] font-semibold text-rose-200">
-                  {deliveryOfferError}
-                </p>
-              )}
-
-              <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="customer-route-actions">
                 <button
                   type="button"
-                  onClick={openDeliveryMap}
-                  className="flex-1 rounded-xl bg-blue-600 py-2.5 text-xs font-black text-white hover:bg-blue-700"
+                  onClick={addDeliveryAddress}
+                  disabled={deliveryAddresses.length >= MAX_DELIVERY_ADDRESSES}
+                  aria-label="Add another delivery stop"
+                  title="Add another delivery stop"
+                  className="customer-route-action-button"
                 >
-                  View map
+                  <Plus className="h-5 w-5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={swapPickupAndFirstDestination}
+                  aria-label="Swap pickup and first delivery address"
+                  title="Swap pickup and delivery"
+                  className="customer-route-action-button"
+                >
+                  <ArrowDownUp className="h-5 w-5" aria-hidden="true" />
                 </button>
               </div>
             </div>
 
-          </div>
-        </div>
-      )}
+            {!deliveryAddresses[0]?.address.trim() && recentDeliveryStops.length > 0 && (
+              <section className="customer-route-recents" aria-label="Recent delivery addresses">
+                <h3>Recent places</h3>
+                {recentDeliveryStops.map(stop => (
+                  <button
+                    key={stop.id}
+                    type="button"
+                    onClick={() => updateDeliveryAddress(deliveryAddresses[0].id, stop.address, {
+                      lat: stop.lat,
+                      lng: stop.lng
+                    })}
+                    className="customer-route-recent-item"
+                  >
+                    <span className="customer-route-recent-icon">
+                      <MapPin className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="customer-route-recent-copy">
+                      <strong>{stop.address}</strong>
+                      <span>{stop.pickupAddress || 'Recent delivery'}</span>
+                    </span>
+                  </button>
+                ))}
+              </section>
+            )}
 
+            <section className="customer-route-contact-list" aria-label="Delivery contact details">
+              {deliveryAddresses.map((destination, index) => (
+                <div className="customer-route-contact-card" key={destination.id}>
+                  {deliveryAddresses.length > 1 && <h3>Delivery {index + 1} contact</h3>}
+                  <div className="customer-route-contact-fields">
+                    <div>
+                      <label htmlFor={`business-delivery-phone-${destination.id}`}>
+                        Phone number <span>(required)</span>
+                      </label>
+                      <input
+                        id={`business-delivery-phone-${destination.id}`}
+                        type="tel"
+                        autoComplete="tel"
+                        value={destination.receiverPhone}
+                        onChange={event => updateDeliveryProfile(destination.id, 'receiverPhone', event.target.value)}
+                        placeholder="e.g. +234 801 234 5678"
+                        className="customer-route-contact-input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`business-delivery-email-${destination.id}`}>
+                        Email <span>(optional)</span>
+                      </label>
+                      <input
+                        id={`business-delivery-email-${destination.id}`}
+                        type="email"
+                        autoComplete="email"
+                        value={destination.receiverEmail || ''}
+                        onChange={event => updateDeliveryProfile(destination.id, 'receiverEmail', event.target.value)}
+                        placeholder="recipient@example.com"
+                        className="customer-route-contact-input"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </section>
+
+            {deliveryOfferError && (
+              <p role="alert" className="customer-route-error customer-route-submit-error">
+                {deliveryOfferError}
+              </p>
+            )}
+          </div>
+
+          <footer className="customer-route-entry-footer">
+            <button
+              type="button"
+              onClick={() => createDeliveryStop(true)}
+              disabled={creatingDelivery}
+              className="customer-route-search-button"
+            >
+              {creatingDelivery ? 'Searching for riders…' : 'Search for riders'}
+            </button>
+          </footer>
+        </section>
+      )}
       {currentUser && ['ADMIN', 'DRIVER'].includes(currentUser.role) && supportChatOpen && createPortal(
         <div className="fixed inset-0 z-[100000] flex items-end justify-end bg-slate-950/35 p-3 sm:items-center sm:justify-center sm:p-6" onClick={() => setSupportChatOpen(false)}>
           <div

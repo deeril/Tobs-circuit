@@ -2778,3 +2778,337 @@ textarea {
     transition: none;
   }
 }
+
+.customer-route-entry {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #fff;
+  color: #171717;
+  font-family: Inter, 'Segoe UI', sans-serif;
+}
+
+.customer-route-entry-header {
+  display: grid;
+  width: min(100%, 590px);
+  min-height: 60px;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin-inline: auto;
+  padding: max(8px, env(safe-area-inset-top)) 20px 8px;
+}
+
+.customer-route-entry-header h2 {
+  margin: 0;
+  color: #252525;
+  font-size: 19px;
+  font-weight: 800;
+}
+
+.customer-route-close,
+.customer-route-type,
+.customer-route-location-button,
+.customer-route-remove-button,
+.customer-route-action-button {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+}
+
+.customer-route-close {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  color: #5f6563;
+}
+
+.customer-route-close:hover,
+.customer-route-action-button:hover {
+  background: #f2f4f3;
+}
+
+.customer-route-type {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: #eef4f0;
+  color: #276b4f;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.customer-route-entry-scroll {
+  width: min(100%, 590px);
+  flex: 1;
+  margin-inline: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 20px 24px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.customer-route-location-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 2px solid #43886a;
+  border-radius: 16px;
+}
+
+.customer-route-address-list {
+  min-width: 0;
+}
+
+.customer-route-address-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-height: 54px;
+  align-items: center;
+  gap: 11px;
+  border-bottom: 1px solid #eceeed;
+}
+
+.customer-route-address-row:focus-within {
+  z-index: 30;
+}
+
+.customer-route-address-row:last-child {
+  border-bottom: 0;
+}
+
+.customer-route-indicator {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  margin-left: 2px;
+  border: 2px solid #32835f;
+  border-radius: 50%;
+}
+
+.customer-route-indicator-dropoff {
+  border-color: #dc7a37;
+  border-radius: 3px;
+  background: #dc7a37;
+}
+
+.customer-route-address-input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 0;
+  outline: none;
+  color: #272a28;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.customer-route-address-input::placeholder {
+  color: #666b68;
+  font-weight: 550;
+  opacity: 1;
+}
+
+.customer-route-location-button,
+.customer-route-remove-button,
+.customer-route-action-button {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: #5b625e;
+}
+
+.customer-route-location-button:disabled,
+.customer-route-action-button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.customer-route-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.customer-route-action-button {
+  border: 1px solid #e6e9e7;
+  color: #367957;
+}
+
+.customer-route-recents {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.customer-route-recents h3,
+.customer-route-contact-card h3 {
+  margin: 0 0 3px;
+  color: #464c49;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.customer-route-recent-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 0;
+  border-radius: 12px;
+  color: #646a67;
+  text-align: left;
+}
+
+.customer-route-recent-item:hover {
+  background: #fafbfa;
+}
+
+.customer-route-recent-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 13px;
+  background: #f0f2f1;
+  color: #626a66;
+}
+
+.customer-route-recent-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.customer-route-recent-copy strong,
+.customer-route-recent-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.customer-route-recent-copy strong {
+  color: #4c514e;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.customer-route-recent-copy span {
+  color: #777d79;
+  font-size: 12px;
+}
+
+.customer-route-contact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.customer-route-contact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 15px;
+  background: #f5f6f5;
+}
+
+.customer-route-contact-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.customer-route-contact-fields label {
+  display: block;
+  margin-bottom: 5px;
+  color: #4d5350;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.customer-route-contact-fields label span {
+  color: #777d79;
+  font-weight: 500;
+}
+
+.customer-route-contact-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #e0e4e1;
+  border-radius: 11px;
+  background: #fff;
+  color: #272a28;
+  font-size: 14px;
+  outline: none;
+}
+
+.customer-route-contact-input:focus {
+  border-color: #43886a;
+  box-shadow: 0 0 0 2px rgb(67 136 106 / 12%);
+}
+
+.customer-route-error {
+  margin: 8px 0 0;
+  color: #b42318;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.customer-route-entry-footer {
+  width: min(100%, 590px);
+  margin-inline: auto;
+  padding: 12px 20px max(16px, env(safe-area-inset-bottom));
+  background: #fff;
+  box-shadow: 0 -8px 20px rgb(0 0 0 / 5%);
+}
+
+.customer-route-search-button {
+  display: flex;
+  width: 100%;
+  min-height: 54px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 15px;
+  background: #2f7654;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  transition: background-color 140ms ease;
+}
+
+.customer-route-search-button:hover {
+  background: #276648;
+}
+
+.customer-route-search-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+@media (max-width: 430px) {
+  .customer-route-entry-header,
+  .customer-route-entry-scroll,
+  .customer-route-entry-footer {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .customer-route-search-button {
+    transition: none;
+  }
+}
