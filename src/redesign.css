@@ -1157,7 +1157,7 @@ textarea {
     overflow: hidden;
     border: 0;
     border-radius: 999px;
-    background: #121212;
+    background: #30243f;
     color: #fff;
     box-shadow: 0 4px 16px rgb(0 0 0 / 20%);
   }
@@ -1171,8 +1171,8 @@ textarea {
   }
 
   .mobile-dispatch-status-dot.is-live {
-    background: #32bb78;
-    box-shadow: 0 0 0 3px rgb(50 187 120 / 20%);
+    background: #6f35b5;
+    box-shadow: 0 0 0 3px rgb(111 53 181 / 18%);
   }
 
   .mobile-dispatch-driver-name {
@@ -1186,7 +1186,7 @@ textarea {
 
   .mobile-dispatch-speed {
     flex: 0 0 auto;
-    color: #32bb78;
+    color: #c65e1a;
     font: 700 10px/1 Inter, 'Segoe UI', sans-serif;
   }
 
@@ -1199,7 +1199,7 @@ textarea {
 
   .mobile-dispatch-profile {
     border-color: #e5e7eb;
-    color: #176bff;
+    color: #6f35b5;
     font-size: 11px;
     font-weight: 900;
   }
@@ -1228,12 +1228,12 @@ textarea {
 
   .mobile-dispatch-sheet {
     position: fixed;
-    inset: auto 8px max(8px, env(safe-area-inset-bottom));
+    inset: auto 8px calc(66px + env(safe-area-inset-bottom));
     z-index: 2;
     display: flex;
     height: min(70dvh, 640px);
-    max-height: calc(100dvh - 104px);
-    min-height: 290px;
+    max-height: calc(100dvh - 170px - env(safe-area-inset-bottom));
+    min-height: min(290px, calc(100dvh - 220px - env(safe-area-inset-bottom)));
     flex-direction: column;
     overflow: hidden;
     border: 1px solid rgb(18 18 18 / 7%);
@@ -1246,7 +1246,7 @@ textarea {
 
   .mobile-dispatch-sheet.is-peek {
     height: min(40dvh, 390px);
-    min-height: 270px;
+    min-height: min(270px, calc(100dvh - 220px - env(safe-area-inset-bottom)));
   }
 
   .mobile-dispatch-sheet-handle {
@@ -1534,7 +1534,7 @@ textarea {
     flex: 0 0 auto;
     align-items: center;
     gap: 6px;
-    color: #32bb78;
+    color: #6f35b5;
   }
 
   .mobile-dispatch-stop-meta small {
@@ -1565,7 +1565,7 @@ textarea {
   .mobile-dispatch-empty-stops > svg {
     width: 22px;
     height: 22px;
-    color: #32bb78;
+    color: #6f35b5;
   }
 
   .mobile-dispatch-empty-stops p {
@@ -1575,7 +1575,7 @@ textarea {
   .mobile-dispatch-empty-stops button {
     border: 0;
     background: transparent;
-    color: #16834f;
+    color: #6f35b5;
     font-size: 11px;
     font-weight: 800;
   }
@@ -1597,10 +1597,10 @@ textarea {
     padding: 8px 15px;
     border: 0;
     border-radius: 999px;
-    background: #32bb78;
+    background: #6f35b5;
     color: #fff;
     text-align: left;
-    box-shadow: 0 5px 16px rgb(50 187 120 / 22%);
+    box-shadow: 0 5px 16px rgb(111 53 181 / 22%);
   }
 
   .mobile-dispatch-next-stop > svg {
@@ -1765,6 +1765,57 @@ textarea {
     pointer-events: auto;
   }
 
+  .mobile-dispatch-bottom-nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 4;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    border-top: 1px solid #e8e2f2;
+    background: rgb(255 255 255 / 96%);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    pointer-events: auto;
+  }
+
+  .mobile-dispatch-bottom-nav button {
+    display: flex;
+    min-width: 0;
+    min-height: 48px;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 3px;
+    border: 0;
+    border-radius: 11px;
+    background: transparent;
+    color: #827b89;
+    font: inherit;
+    padding: 4px 2px;
+  }
+
+  .mobile-dispatch-bottom-nav button[aria-current="page"] {
+    background: #f3edf9;
+    color: #6f35b5;
+  }
+
+  .mobile-dispatch-bottom-nav button svg {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+  }
+
+  .mobile-dispatch-bottom-nav button span {
+    overflow: hidden;
+    max-width: 100%;
+    font-size: 9px;
+    font-weight: 750;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .mobile-dispatch-menu-backdrop {
     position: absolute;
     inset: 0;
@@ -1826,7 +1877,7 @@ textarea {
   }
 
   .mobile-dispatch-menu > button[aria-current="page"] {
-    background: #121212;
+    background: #6f35b5;
     color: #fff;
   }
 

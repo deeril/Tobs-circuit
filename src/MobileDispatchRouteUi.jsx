@@ -5,10 +5,13 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  LayoutDashboard,
   MapPin,
   Menu,
   Navigation,
+  Package,
   Plus,
+  Radio,
   Search,
   Truck,
   X
@@ -92,6 +95,12 @@ export default function MobileDispatchRouteUi({
       : activeDriver?.isAvailable
         ? 'Available'
         : 'Offline';
+  const primaryNavigation = [
+    { id: 'OVERVIEW', label: 'Overview', icon: LayoutDashboard },
+    { id: 'DELIVERIES', label: 'History', icon: Package },
+    { id: 'ROUTES', label: 'Routes', icon: Navigation },
+    { id: 'LIVE_TRACKING', label: 'Tracking', icon: Radio }
+  ];
 
   return (
     <div className={`mobile-dispatch-ui${mapExpanded ? ' is-map-expanded' : ''}${visible ? '' : ' is-hidden'}`}>
@@ -302,6 +311,29 @@ export default function MobileDispatchRouteUi({
           </footer>
         </section>
       )}
+
+      <nav className="mobile-dispatch-bottom-nav" aria-label="Primary admin navigation">
+        {primaryNavigation.map(({ id, label, icon: Icon }) => (
+          <button
+            type="button"
+            key={id}
+            aria-current={activeAdminView === id ? 'page' : undefined}
+            onClick={() => onNavigate(id)}
+          >
+            <Icon aria-hidden="true" />
+            <span>{label}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          aria-label="More sections"
+          aria-expanded={menuOpen}
+          onClick={onOpenMenu}
+        >
+          <Menu aria-hidden="true" />
+          <span>More</span>
+        </button>
+      </nav>
 
       {menuOpen && (
         <div className="mobile-dispatch-menu-layer">
