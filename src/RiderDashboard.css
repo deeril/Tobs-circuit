@@ -1,0 +1,85 @@
+.rider-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.rider-quick-actions button {
+  display: flex;
+  min-width: 0;
+  min-height: 42px;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid #e8e2f2;
+  border-radius: 12px;
+  background: #fff;
+  color: #55416c;
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 750;
+  padding: 0 10px;
+  text-align: left;
+}
+
+.rider-quick-actions button:hover {
+  border-color: #d7c6ea;
+  background: #fbf9fe;
+  color: #6f35b5;
+}
+
+.rider-quick-actions button > span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rider-mobile-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  border-color: #e8e2f2;
+  background: rgb(255 255 255 / 96%);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+.rider-mobile-nav button {
+  display: flex;
+  min-width: 0;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 3px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: #827b89;
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 2px;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.rider-mobile-nav button[aria-current="page"] {
+  background: #f3edf9;
+  color: #6f35b5;
+}
+
+.rider-mobile-nav button span {
+  overflow: hidden;
+  max-width: 100%;
+  font-size: 9px;
+  font-weight: 750;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rider-quick-actions button,
+  .rider-mobile-nav button {
+    transition: none;
+  }
+}

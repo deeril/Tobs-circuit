@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, Bike, CheckCircle2, ChevronRight, Clock3, LogOut, MapPin,
-  MessageSquare, Package, Phone, Radio, Settings2, UserRound, Wallet
+  Map as MapIcon, MessageSquare, Navigation, Package, Phone, Radio, Settings2,
+  UserRound, Wallet
 } from 'lucide-react';
 import DeliveryChatPanel from './DeliveryChatPanel.jsx';
 import { countCompletedTripsToday } from './rider-dashboard-utils.js';
+import './RiderDashboard.css';
 
 const TERMINAL_STATUSES = new Set([
   'DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED'
@@ -65,6 +67,8 @@ function RiderDashboard({
   admins
 }) {
   const [page, setPage] = useState('DASHBOARD');
+  const [mobileSection, setMobileSection] = useState('DASHBOARD');
+  const dashboardRef = useRef(null);
   const deliveredToday = countCompletedTripsToday(routes, now);
   const activeRoutes = useMemo(() => routes.filter(stop => !TERMINAL_STATUSES.has(getStatus(stop))), [routes]);
   const selectedRide = routes.find(stop => stop.id === selectedStopId) || activeRoutes[0] || null;
@@ -86,7 +90,21 @@ function RiderDashboard({
       - (right.routeSequence ?? right.routeOrder ?? Number.MAX_SAFE_INTEGER)
   ), [routes]);
 
+  const navigateRiderSection = section => {
+    setMobileSection(section);
+    setPage(section === 'PROFILE' ? 'PROFILE' : 'DASHBOARD');
+    window.setTimeout(() => {
+      if (section === 'ROUTES' || section === 'TRACKING') {
+        document.getElementById(section === 'ROUTES' ? 'rider-deliveries' : 'rider-live-tracking')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        dashboardRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }, 0);
+  };
+
   const openRide = stop => {
+    setMobileSection('ROUTES');
     onSelectStop(stop);
     window.setTimeout(() => {
       document.getElementById('rider-ride-details')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -97,14 +115,14 @@ function RiderDashboard({
     <main className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-8 pt-5 sm:px-6">
       <button
         type="button"
-        onClick={() => setPage('DASHBOARD')}
+        onClick={() => navigateRiderSection('DASHBOARD')}
         className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm"
       >
         <ArrowLeft size={17} /> Back to dashboard
       </button>
 
       <section className="relative rounded-[2rem] bg-white px-5 pb-6 pt-8 text-center shadow-sm sm:px-8">
-        <span className="absolute right-5 top-5 rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-extrabold uppercase tracking-wide text-emerald-700">
+        <span className="absolute right-5 top-5 rounded-full bg-violet-50 px-3 py-1 text-[10px] font-extrabold uppercase tracking-wide text-violet-700">
           Rider profile
         </span>
         <div className="mx-auto grid h-24 w-24 place-items-center rounded-full border-4 border-white bg-violet-100 text-2xl font-black text-violet-800 shadow-md">
@@ -114,7 +132,7 @@ function RiderDashboard({
         <p className="mt-1 text-sm font-semibold text-slate-500">
           {currentUser.vehicle || currentUser.vehicleType || 'Delivery rider'}
         </p>
-        <p className="mt-4 text-sm font-semibold text-cyan-700">
+        <p className="mt-4 text-sm font-semibold text-violet-700">
           {deliveredToday} trip{deliveredToday === 1 ? '' : 's'} completed today
         </p>
         <p className="mx-auto mt-4 max-w-full truncate rounded-full bg-slate-100 px-4 py-2 text-xs font-bold text-slate-600 sm:w-fit">
@@ -125,15 +143,15 @@ function RiderDashboard({
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="flex items-center justify-between gap-4">
           <div>
-            <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-cyan-700">Profile setup</p>
+            <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-violet-700">Profile setup</p>
             <h2 className="mt-1 text-lg font-black text-slate-950">Your account is active</h2>
             <p className="mt-1 text-sm leading-relaxed text-slate-500">
               Add or update your payout account details here. They are encrypted and private to your rider account.
             </p>
           </div>
           <div
-            className="grid h-16 w-16 shrink-0 place-items-center rounded-full border-[5px] border-cyan-100 text-sm font-black text-cyan-800"
-            style={{ background: `conic-gradient(#0891b2 ${profileCompletion}%, #e2e8f0 0)` }}
+            className="grid h-16 w-16 shrink-0 place-items-center rounded-full border-[5px] border-violet-100 text-sm font-black text-violet-800"
+            style={{ background: `conic-gradient(#6f35b5 ${profileCompletion}%, #e2e8f0 0)` }}
             aria-label={`${profileCompletion}% profile details completed`}
           >
             <span className="grid h-12 w-12 place-items-center rounded-full bg-white">{profileCompletion}%</span>
@@ -162,7 +180,7 @@ function RiderDashboard({
               autoComplete="organization"
               value={payoutForm.bankName}
               onChange={event => onPayoutChange('bankName', event.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-900 outline-none focus:border-cyan-600 focus:bg-white"
+              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-900 outline-none focus:border-violet-600 focus:bg-white"
             />
             <datalist id="rider-bank-options">
               {[
@@ -185,11 +203,11 @@ function RiderDashboard({
               pattern="[0-9]{10}"
               value={payoutForm.bankAccountNumber}
               onChange={event => onPayoutChange('bankAccountNumber', event.target.value.replace(/\D/g, '').slice(0, 10))}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-900 outline-none focus:border-cyan-600 focus:bg-white"
+              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-900 outline-none focus:border-violet-600 focus:bg-white"
             />
           </label>
           {payoutError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-700">{payoutError}</p>}
-          {payoutNotice && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-700">{payoutNotice}</p>}
+          {payoutNotice && <p role="status" className="rounded-xl bg-violet-50 p-3 text-xs font-semibold text-violet-700">{payoutNotice}</p>}
           <button
             type="submit"
             disabled={payoutSaving || isPreviewSession}
@@ -222,7 +240,7 @@ function RiderDashboard({
 
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="mb-4 flex items-center gap-3">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-cyan-50 text-cyan-700">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-violet-50 text-violet-700">
             <Settings2 size={19} />
           </span>
           <div>
@@ -291,7 +309,7 @@ function RiderDashboard({
   );
 
   return (
-    <div className="rider-dashboard min-h-0 flex-1 overflow-y-auto bg-[#f3f5f8] text-slate-950">
+    <div ref={dashboardRef} className="rider-dashboard min-h-0 flex-1 overflow-y-auto bg-[#f7f5f9] text-slate-950">
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur sm:px-6">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -313,7 +331,7 @@ function RiderDashboard({
             </button>
             <button
               type="button"
-              onClick={() => setPage(page === 'PROFILE' ? 'DASHBOARD' : 'PROFILE')}
+              onClick={() => navigateRiderSection(page === 'PROFILE' ? 'DASHBOARD' : 'PROFILE')}
               className={`flex h-10 items-center gap-2 rounded-full border px-3 text-xs font-extrabold ${
                 page === 'PROFILE'
                   ? 'border-violet-200 bg-violet-50 text-violet-800'
@@ -340,13 +358,13 @@ function RiderDashboard({
         <main className="mx-auto w-full max-w-6xl space-y-5 px-4 pb-8 pt-5 sm:px-6">
           <section className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-cyan-700">Rider workspace</p>
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-violet-700">Rider workspace</p>
               <h1 className="mt-1 text-2xl font-black text-slate-950 sm:text-3xl">Good day, {currentUser.name || 'Rider'}</h1>
               <p className="mt-1 text-sm text-slate-500">Your rides, live location and dispatch conversations in one place.</p>
             </div>
             <button
               type="button"
-              onClick={() => setPage('PROFILE')}
+              onClick={() => navigateRiderSection('PROFILE')}
               className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-extrabold text-violet-800 shadow-sm ring-1 ring-slate-200 hover:bg-violet-50"
             >
               <UserRound size={16} /> View profile <ChevronRight size={15} />
@@ -354,8 +372,8 @@ function RiderDashboard({
           </section>
 
           <section className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-            <article className="rounded-2xl border border-cyan-100 bg-white p-4 shadow-sm">
-              <div className="flex items-center gap-2 text-cyan-800">
+            <article className="rounded-2xl border border-violet-100 bg-white p-4 shadow-sm">
+              <div className="flex items-center gap-2 text-violet-800">
                 <CheckCircle2 size={17} />
                 <p className="text-[10px] font-extrabold uppercase tracking-wide">Trips today</p>
               </div>
@@ -385,7 +403,7 @@ function RiderDashboard({
                   disabled={availabilitySaving}
                   className={`rounded-full px-4 py-2 text-xs font-extrabold disabled:opacity-50 ${
                     currentUser.isAvailable
-                      ? 'bg-emerald-100 text-emerald-800'
+                      ? 'bg-violet-100 text-violet-800'
                       : 'bg-slate-100 text-slate-600'
                   }`}
                 >
@@ -393,6 +411,23 @@ function RiderDashboard({
                 </button>
               </div>
             </article>
+          </section>
+          <section className="rider-quick-actions" aria-label="Quick actions">
+            <button type="button" onClick={() => navigateRiderSection('ROUTES')}>
+              <Package size={16} aria-hidden="true" />
+              <span>My deliveries</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={() => navigateRiderSection('TRACKING')}>
+              <MapIcon size={16} aria-hidden="true" />
+              <span>Live map</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={onOpenSupport}>
+              <MessageSquare size={16} aria-hidden="true" />
+              <span>Contact support</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
           </section>
           <section className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.65fr)]">
             <article id="rider-live-tracking" className="scroll-mt-24 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
@@ -405,7 +440,7 @@ function RiderDashboard({
                 </div>
                 <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-extrabold ${
                   gpsActive && gpsStatus === 'Sharing live location'
-                    ? 'bg-emerald-50 text-emerald-700'
+                    ? 'bg-violet-50 text-violet-700'
                     : 'bg-slate-100 text-slate-600'
                 }`}>
                   <Radio size={13} className={gpsActive && gpsStatus === 'Sharing live location' ? 'animate-pulse' : ''} />
@@ -495,7 +530,7 @@ function RiderDashboard({
                         <Clock3 size={15} className="mt-0.5 shrink-0 text-amber-700" />
                       </div>
                       {offer.stop?.riderEarningsNgn !== null && offer.stop?.riderEarningsNgn !== undefined && (
-                        <p className="mt-2 text-xs font-extrabold text-emerald-800">
+                        <p className="mt-2 text-xs font-extrabold text-violet-800">
                           NGN {Number(offer.stop.riderEarningsNgn).toLocaleString()}
                         </p>
                       )}
@@ -504,7 +539,7 @@ function RiderDashboard({
                           type="button"
                           disabled={respondingOfferId === offer.id}
                           onClick={() => onRespondToOffer(offer, 'accept')}
-                          className="rounded-xl bg-emerald-700 px-3 py-2 text-[10px] font-extrabold text-white disabled:opacity-50"
+                          className="rounded-xl bg-violet-700 px-3 py-2 text-[10px] font-extrabold text-white disabled:opacity-50"
                         >
                           {respondingOfferId === offer.id ? 'Please wait…' : 'Accept'}
                         </button>
@@ -522,7 +557,7 @@ function RiderDashboard({
                 </section>
               )}
 
-              <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
+              <section id="rider-deliveries" className="scroll-mt-24 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
                 <div className="mb-3 flex items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-black text-slate-950">Your deliveries</h2>
@@ -555,7 +590,7 @@ function RiderDashboard({
                           <span className="flex items-start justify-between gap-2">
                             <span className="flex min-w-0 items-start gap-2.5">
                               <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px] font-black ${
-                                active ? 'bg-violet-700 text-white' : 'bg-emerald-100 text-emerald-800'
+                                active ? 'bg-violet-700 text-white' : 'bg-amber-100 text-amber-900'
                               }`}>
                                 {stop.routeSequence ?? stop.routeOrder ?? index + 1}
                               </span>
@@ -568,7 +603,7 @@ function RiderDashboard({
                               </span>
                             </span>
                             <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-extrabold ${
-                              active ? 'bg-cyan-50 text-cyan-800' : 'bg-emerald-50 text-emerald-700'
+                              active ? 'bg-violet-50 text-violet-800' : 'bg-amber-50 text-amber-800'
                             }`}>
                               {status.replaceAll('_', ' ')}
                             </span>
@@ -589,14 +624,14 @@ function RiderDashboard({
                   <p className="text-[10px] font-extrabold uppercase tracking-wide text-violet-700">Selected delivery</p>
                   <h2 className="mt-1 truncate text-lg font-black text-slate-950">{selectedRide.name || 'Delivery'}</h2>
                   <p className="mt-1 flex items-start gap-1.5 text-xs leading-relaxed text-slate-600">
-                    <MapPin size={15} className="mt-0.5 shrink-0 text-cyan-700" />
+                    <MapPin size={15} className="mt-0.5 shrink-0 text-violet-700" />
                     {selectedRide.address || 'Delivery address not provided'}
                   </p>
                 </div>
                 {rideAdminPhone ? (
                   <a
                     href={`tel:${rideAdminPhone}`}
-                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100"
+                    className="inline-flex items-center gap-2 rounded-xl bg-violet-50 px-3 py-2 text-xs font-extrabold text-violet-800 hover:bg-violet-100"
                   >
                     <Phone size={15} /> Call {rideAdmin?.name || 'dispatch'}
                   </a>
@@ -604,7 +639,7 @@ function RiderDashboard({
                   <button
                     type="button"
                     onClick={() => document.getElementById('rider-ride-chat')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100"
+                    className="inline-flex items-center gap-2 rounded-xl bg-violet-50 px-3 py-2 text-xs font-extrabold text-violet-800 hover:bg-violet-100"
                   >
                     <Phone size={15} /> Call dispatch from chat
                   </button>
@@ -626,7 +661,7 @@ function RiderDashboard({
                 <button
                   type="button"
                   onClick={() => document.getElementById('rider-live-tracking')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                  className="inline-flex items-center gap-2 rounded-xl border border-cyan-100 bg-cyan-50 px-3 py-2 text-xs font-bold text-cyan-800 hover:bg-cyan-100"
+                  className="inline-flex items-center gap-2 rounded-xl border border-violet-100 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-800 hover:bg-violet-100"
                 >
                   <MapPin size={15} /> Show on live map
                 </button>
@@ -650,7 +685,7 @@ function RiderDashboard({
                   <button
                     type="button"
                     onClick={() => onMarkDelivered(selectedRide)}
-                    className="rounded-xl bg-emerald-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-800"
+                    className="rounded-xl bg-violet-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-violet-800"
                   >
                     Complete delivery
                   </button>
@@ -672,29 +707,23 @@ function RiderDashboard({
         </main>
       )}
 
-      <nav className="sticky bottom-0 z-20 border-t border-slate-200 bg-white/95 px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:hidden" aria-label="Rider navigation">
-        <div className="mx-auto grid max-w-md grid-cols-2 gap-2">
+      <nav className="rider-mobile-nav sticky bottom-0 z-20 border-t border-slate-200 bg-white/95 px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:hidden" aria-label="Rider navigation">
+        {[
+          { id: 'DASHBOARD', label: 'Home', icon: Bike },
+          { id: 'ROUTES', label: 'Deliveries', icon: Navigation },
+          { id: 'TRACKING', label: 'Map', icon: MapIcon },
+          { id: 'PROFILE', label: 'Profile', icon: UserRound }
+        ].map(({ id, label, icon: Icon }) => (
           <button
             type="button"
-            onClick={() => setPage('DASHBOARD')}
-            aria-current={page === 'DASHBOARD' ? 'page' : undefined}
-            className={`flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-extrabold ${
-              page === 'DASHBOARD' ? 'bg-violet-50 text-violet-800' : 'text-slate-500'
-            }`}
+            key={id}
+            onClick={() => navigateRiderSection(id)}
+            aria-current={mobileSection === id ? 'page' : undefined}
           >
-            <Bike size={18} /> Dashboard
+            <Icon size={18} aria-hidden="true" />
+            <span>{label}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setPage('PROFILE')}
-            aria-current={page === 'PROFILE' ? 'page' : undefined}
-            className={`flex flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-extrabold ${
-              page === 'PROFILE' ? 'bg-violet-50 text-violet-800' : 'text-slate-500'
-            }`}
-          >
-            <UserRound size={18} /> Profile
-          </button>
-        </div>
+        ))}
       </nav>
     </div>
   );

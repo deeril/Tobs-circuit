@@ -55,6 +55,13 @@ const PLATFORM_NAV = [
   { id: 'SETTINGS', label: 'Platform Settings', icon: Settings }
 ];
 
+const MOBILE_PLATFORM_NAV = [
+  { id: 'DASHBOARD', label: 'Home', icon: LayoutDashboard },
+  { id: 'BUSINESSES', label: 'Businesses', icon: Building2 },
+  { id: 'DRIVERS', label: 'Drivers', icon: Users },
+  { id: 'DELIVERIES', label: 'Deliveries', icon: Package }
+];
+
 async function superAdminRequest(path, { method = 'GET', body } = {}) {
   let response;
   const normalizedMethod = method.toUpperCase();
@@ -558,6 +565,7 @@ export default function SuperAdminDashboard() {
   const activeDriverCount = overview.drivers.filter(driver => driver.status === 'ACTIVE').length;
   const trackingDriverCount = overview.drivers.filter(driver => driver.isTracking).length;
   const pendingInviteCount = overview.invitations.filter(invite => invite.status === 'PENDING').length;
+  const isMobileMoreActive = !MOBILE_PLATFORM_NAV.some(item => item.id === activePage);
   const businessColumns = [
     { label: 'Business', render: row => <strong>{row.name}</strong> },
     { label: 'Administrator', render: row => <span>{row.administrator}<small>{row.email}</small></span> },
@@ -889,6 +897,29 @@ export default function SuperAdminDashboard() {
           <span>DROPLAG · PRIVATE OWNER DASHBOARD</span>
           <span><Shield size={13} /> Signed in as {user?.email}</span>
         </footer>
+        <nav className="sa-mobile-nav" aria-label="Primary platform navigation">
+          {MOBILE_PLATFORM_NAV.map(({ id, label, icon: Icon }) => (
+            <button
+              type="button"
+              key={id}
+              aria-current={activePage === id ? 'page' : undefined}
+              onClick={() => selectPage(id)}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-label="More platform sections"
+            aria-current={isMobileMoreActive ? 'page' : undefined}
+            aria-expanded={mobileMenuOpen}
+            onClick={() => setMobileMenuOpen(true)}
+          >
+            <Menu size={18} aria-hidden="true" />
+            <span>More</span>
+          </button>
+        </nav>
       </main>
     </div>
   );

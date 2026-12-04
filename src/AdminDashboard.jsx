@@ -2,16 +2,22 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Building2,
+  CheckCircle2,
   ChevronLeft,
   ChevronDown,
   CircleHelp,
   ExternalLink,
+  LayoutDashboard,
   MapPin,
   Menu,
+  Package,
+  Plus,
   Phone,
+  Radio,
   Route,
   Search,
   Truck,
+  Users,
   X
 } from 'lucide-react';
 import { ADMIN_NAV_ITEMS } from './adminNavigation.js';
@@ -487,6 +493,99 @@ function PlaceholderPage({ page, stops, onNavigate }) {
   );
 }
 
+function OverviewSummary({ stops, activeDrivers, onNavigate }) {
+  const completed = stops.filter(isDelivered).length;
+  const failed = stops.filter(isFailed).length;
+  const metrics = [
+    { label: 'Total deliveries', value: stops.length, icon: Package, tone: 'violet', page: 'DELIVERIES' },
+    { label: 'To complete', value: stops.length - completed - failed, icon: Route, tone: 'orange', page: 'DELIVERIES' },
+    { label: 'Delivered', value: completed, icon: CheckCircle2, tone: 'slate', page: 'DELIVERIES' },
+    { label: 'Riders online', value: activeDrivers, icon: Users, tone: 'violet', page: 'DRIVERS' }
+  ];
+
+  return (
+    <section className="admin-overview-summary" aria-labelledby="admin-overview-title">
+      <div className="admin-overview-heading">
+        <div>
+          <span>FLEET OVERVIEW</span>
+          <h2 id="admin-overview-title">Your operations at a glance</h2>
+          <p>Delivery progress and rider activity across your fleet.</p>
+        </div>
+        <button type="button" className="admin-overview-primary-action" onClick={() => onNavigate('ROUTES')}>
+          <Plus size={17} aria-hidden="true" />
+          <span>Plan a delivery</span>
+        </button>
+      </div>
+      <div className="admin-overview-metrics">
+        {metrics.map(({ label, value, icon: Icon, tone, page }) => (
+          <button
+            type="button"
+            className="admin-overview-metric"
+            key={label}
+            onClick={() => onNavigate(page)}
+          >
+            <span className={`admin-overview-metric-icon tone-${tone}`}><Icon size={18} aria-hidden="true" /></span>
+            <span className="admin-overview-metric-copy">
+              <strong>{value}</strong>
+              <small>{label}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="admin-overview-shortcuts" aria-label="Quick actions">
+        <button type="button" onClick={() => onNavigate('LIVE_TRACKING')}>
+          <Radio size={16} aria-hidden="true" />
+          <span>Open live tracking</span>
+          <ExternalLink size={14} aria-hidden="true" />
+        </button>
+        <button type="button" onClick={() => onNavigate('DELIVERIES')}>
+          <Package size={16} aria-hidden="true" />
+          <span>Browse delivery history</span>
+          <ExternalLink size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <p className="admin-overview-footnote">
+        {activeDrivers} {activeDrivers === 1 ? 'rider is' : 'riders are'} sharing a recent location.
+      </p>
+    </section>
+  );
+}
+
+function MobileAdminNav({ page, onNavigate, onOpenMenu }) {
+  const items = [
+    { id: 'OVERVIEW', label: 'Overview', icon: LayoutDashboard },
+    { id: 'DELIVERIES', label: 'History', icon: Package },
+    { id: 'ROUTES', label: 'Routes', icon: Route },
+    { id: 'LIVE_TRACKING', label: 'Tracking', icon: Radio }
+  ];
+  const isMoreActive = !items.some(item => item.id === page);
+
+  return (
+    <nav className="admin-mobile-nav" aria-label="Primary navigation">
+      {items.map(({ id, label, icon: Icon }) => (
+        <button
+          type="button"
+          key={id}
+          aria-current={page === id ? 'page' : undefined}
+          onClick={() => onNavigate(id)}
+        >
+          <Icon size={19} aria-hidden="true" />
+          <span>{label}</span>
+        </button>
+      ))}
+      <button
+        type="button"
+        aria-label="More sections"
+        aria-current={isMoreActive ? 'page' : undefined}
+        onClick={onOpenMenu}
+      >
+        <Menu size={19} aria-hidden="true" />
+        <span>More</span>
+      </button>
+    </nav>
+  );
+}
+
 export default function AdminDashboard({
   page = 'OVERVIEW',
   currentUser,
@@ -857,14 +956,21 @@ export default function AdminDashboard({
       ) : (showHistory || showAnalytics || showDrivers || overview) ? (
         <div className="admin-page-content">
           {overview && !selectedRider && (
-            <RecentRidesPanel
-              stops={stops}
-              drivers={drivers}
-              recentlyViewedIds={recentlyViewedIds}
-              onNavigate={navigate}
-              onOpenRider={openRiderProfile}
-              onOpenRide={openRideTracking}
-            />
+            <>
+              <OverviewSummary
+                stops={stops}
+                activeDrivers={activeDrivers}
+                onNavigate={navigate}
+              />
+              <RecentRidesPanel
+                stops={stops}
+                drivers={drivers}
+                recentlyViewedIds={recentlyViewedIds}
+                onNavigate={navigate}
+                onOpenRider={openRiderProfile}
+                onOpenRide={openRideTracking}
+              />
+            </>
           )}
           {showAnalytics && <DeliveryChart stops={stops} now={now} />}
           {selectedRider && (overview || showHistory) && (
@@ -894,6 +1000,10 @@ export default function AdminDashboard({
         </div>
       ) : (
         <div className="admin-page-content"><PlaceholderPage page={page} stops={stops} onNavigate={navigate} /></div>
+      )}
+
+      {page !== 'ROUTES' && (
+        <MobileAdminNav page={page} onNavigate={navigate} onOpenMenu={onOpenMenu} />
       )}
 
       {selectedDelivery && (
