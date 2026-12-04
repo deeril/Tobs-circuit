@@ -43,6 +43,41 @@ describe('server route registration', () => {
     assert.ok(routes.includes('POST /api/admin/drivers/:id/messages'));
     assert.ok(routes.includes('GET /api/driver/business-admin/messages'));
     assert.ok(routes.includes('POST /api/driver/business-admin/messages'));
+    assert.ok(routes.includes('DELETE /api/dispatch/notifications'));
+    assert.ok(routes.includes('DELETE /api/dispatch/notifications/:id'));
+  });
+
+  it('does not clear dispatch notifications when the dispatch schema is unavailable', async () => {
+    for (const path of ['/api/dispatch/notifications', '/api/dispatch/notifications/:id']) {
+      const route = (app.router?.stack || []).find(layer =>
+        layer.route?.path === path && layer.route.methods.delete
+      )?.route;
+      assert.ok(route, `DELETE ${path} should be registered`);
+      const handler = route.stack[route.stack.length - 1].handle;
+      let statusCode = 200;
+      let result;
+
+      await handler(
+        {
+          dispatchSchemaReady: false,
+          params: { id: 'notification-to-clear' },
+          user: { id: 'notification-recipient' }
+        },
+        {
+          status(code) {
+            statusCode = code;
+            return this;
+          },
+          json(value) {
+            result = value;
+            return this;
+          }
+        }
+      );
+
+      assert.equal(statusCode, 503);
+      assert.match(result.error, /notifications are unavailable/i);
+    }
   });
 
   it('accepts driver onboarding without a typed signature but requires both agreements', () => {

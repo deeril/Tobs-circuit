@@ -26,7 +26,7 @@ import {
   prioritizeStreetAddressFeatures
 } from './address-suggestions.js';
 import {
-  MapPin, CheckCircle2, XCircle, Clock, Package, Search, Plus, Trash2,
+  MapPin, CheckCircle2, XCircle, Clock, Package, Search, Plus, Trash2, Home,
   ChevronRight, Check, AlertCircle, Truck, ExternalLink, Radio,
   ChevronLeft, Target, Users, Shield, PenTool,
  ArrowDownUp, LogOut, User, Phone, ArrowUp, ArrowDown,
@@ -108,6 +108,15 @@ const DELIVERY_TYPES = [
   { vehicleType: 'BICYCLE', label: 'Bicycle', description: 'Bicycle delivery', color: '#e47b22', Icon: VehicleTypeIcon, image: bicycleDeliveryImage },
   { vehicleType: 'MOTORCYCLE', label: 'Bike', description: 'Motorcycle delivery', color: '#2866df', Icon: VehicleTypeIcon, image: motorcycleDeliveryImage },
   { vehicleType: 'CAR', label: 'Car', description: 'Car delivery', color: '#c39a1e', Icon: VehicleTypeIcon, image: carDeliveryImage }
+];
+const DELIVERY_CANCELLATION_REASONS = [
+  'Found a better alternative',
+  'Courier asked to pay outside the app',
+  'Courier is not getting closer',
+  'Courier asked me to cancel',
+  'Pickup is taking too long',
+  'Price dispute with courier',
+  'Other'
 ];
 const MAX_DELIVERY_ADDRESSES = 5;
 
@@ -1133,6 +1142,12 @@ const [authError, setAuthError] = useState('');
   const [showDeliveryTypePicker, setShowDeliveryTypePicker] = useState(false);
   const [showAddStopModal, setShowAddStopModal] = useState(false);
   const [showDeliveryMap, setShowDeliveryMap] = useState(false);
+  const [showSendReceiveModal, setShowSendReceiveModal] = useState(false);
+  const [isDropLagSendFlow, setIsDropLagSendFlow] = useState(false);
+  const [dropLagDeliveryMode, setDropLagDeliveryMode] = useState('SEND');
+  const [cancelRiderStage, setCancelRiderStage] = useState('');
+  const [cancelRiderReason, setCancelRiderReason] = useState('');
+  const [cancellingBookingRider, setCancellingBookingRider] = useState(false);
   const [deliveryBookingStep, setDeliveryBookingStep] = useState('RIDE');
   const [deliveryBookingStopId, setDeliveryBookingStopId] = useState('');
   const [deliveryBookingSheetExpanded, setDeliveryBookingSheetExpanded] = useState(true);
@@ -1154,7 +1169,12 @@ const [authError, setAuthError] = useState('');
   const [deliverySearchFeedback, setDeliverySearchFeedback] = useState(null);
   const [respondingOfferId, setRespondingOfferId] = useState('');
   const [dispatchNotifications, setDispatchNotifications] = useState([]);
+  const [dispatchNotificationDeliveryId, setDispatchNotificationDeliveryId] = useState('');
+  const [dispatchNotificationError, setDispatchNotificationError] = useState('');
+  const [clearingDispatchNotificationId, setClearingDispatchNotificationId] = useState('');
+  const [clearingAllDispatchNotifications, setClearingAllDispatchNotifications] = useState(false);
   const markDispatchNotificationRead = async notification => {
+    setDispatchNotificationError('');
     try {
       await apiRequest(`/api/dispatch/notifications/${encodeURIComponent(notification.notification_id)}/read`, {
         method: 'PATCH',
@@ -1167,7 +1187,53 @@ const [authError, setAuthError] = useState('');
       ));
     } catch (error) {
       console.error('Could not mark dispatch notification as read:', error);
-      setDeliveryOfferError(`Notification could not be marked read: ${error.message}`);
+      setDispatchNotificationError(`Notification could not be marked read: ${error.message}`);
+    }
+  };
+  const clearDispatchNotification = async notification => {
+    setDispatchNotificationError('');
+    setClearingDispatchNotificationId(notification.notification_id);
+    try {
+      await apiRequest(`/api/dispatch/notifications/${encodeURIComponent(notification.notification_id)}`, {
+        method: 'DELETE'
+      });
+      setDispatchNotifications(previous => previous.filter(item =>
+        item.notification_id !== notification.notification_id
+      ));
+    } catch (error) {
+      console.error('Could not clear dispatch notification:', error);
+      setDispatchNotificationError(`Notification could not be cleared: ${error.message}`);
+    } finally {
+      setClearingDispatchNotificationId('');
+    }
+  };
+  const clearAllDispatchNotifications = async () => {
+    setDispatchNotificationError('');
+    setClearingAllDispatchNotifications(true);
+    try {
+      await apiRequest('/api/dispatch/notifications', { method: 'DELETE' });
+      setDispatchNotifications([]);
+    } catch (error) {
+      console.error('Could not clear dispatch notifications:', error);
+      setDispatchNotificationError(`Notifications could not be cleared: ${error.message}`);
+    } finally {
+      setClearingAllDispatchNotifications(false);
+    }
+  };
+  const openDispatchNotification = notification => {
+    setProfileMenuOpen(false);
+    void markDispatchNotificationRead(notification);
+    if (notification.delivery_id) {
+      if (currentUser.role === 'ADMIN') {
+        setDispatchNotificationDeliveryId(String(notification.delivery_id));
+        setActiveAdminView('DELIVERIES');
+        setMobileSidebarOpen(false);
+      } else {
+        setSelectedStopId(String(notification.delivery_id));
+      }
+    } else if (currentUser.role === 'ADMIN') {
+      setActiveAdminView('NOTIFICATIONS');
+      setMobileSidebarOpen(false);
     }
   };
   const [businessBatchConsent, setBusinessBatchConsent] = useState(false);
@@ -2085,7 +2151,7 @@ const [authError, setAuthError] = useState('');
       </button>
      {profileMenuOpen && createPortal(
         <div
-className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5rem)] w-56 flex-col overflow-y-auto overscroll-contain touch-pan-y rounded-2xl border border-violet-200 bg-white p-2 shadow-xl sm:right-4 sm:top-20 sm:max-h-[calc(100dvh-6rem)]"
+          className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5rem)] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-y-auto overscroll-contain touch-pan-y rounded-2xl border border-violet-200 bg-white p-2 shadow-xl sm:right-4 sm:top-20 sm:max-h-[calc(100dvh-6rem)]"
           aria-label="Profile menu"
         >
           <div className="border-b border-violet-100 px-3 py-2">
@@ -2143,24 +2209,47 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           </button>
           {dispatchNotifications.length > 0 && (
             <section aria-label="Dispatch notifications" className="border-b border-violet-100 py-2">
-              <p className="px-3 pb-1 text-[9px] font-extrabold uppercase tracking-wide text-slate-500">
-                Dispatch notifications
-              </p>
-              {dispatchNotifications.slice(0, 5).map(notification => (
+              <div className="profile-menu-notification-heading">
+                <p>Dispatch notifications</p>
                 <button
-                  key={notification.notification_id}
                   type="button"
-                  onClick={() => markDispatchNotificationRead(notification)}
-                  className={`block w-full px-3 py-2 text-left ${notification.read_at ? 'opacity-60' : 'bg-violet-50'}`}
+                  onClick={clearAllDispatchNotifications}
+                  disabled={clearingAllDispatchNotifications || Boolean(clearingDispatchNotificationId)}
+                  aria-label="Clear all dispatch notifications"
+                  className="profile-menu-clear-notifications"
                 >
-                  <span className="block text-[10px] font-bold text-slate-800">
-                    {String(notification.notification_type).replaceAll('_', ' ').toLowerCase()}
-                  </span>
-                  <span className="block text-[8px] text-slate-500">
-                    {new Date(notification.created_at).toLocaleString()}
-                    {!notification.read_at ? ' · tap to mark read' : ''}
-                  </span>
+                  {clearingAllDispatchNotifications ? 'Clearing…' : 'Clear all'}
                 </button>
+              </div>
+              {dispatchNotificationError && (
+                <p role="alert" className="profile-menu-notification-error">{dispatchNotificationError}</p>
+              )}
+              {dispatchNotifications.slice(0, 5).map(notification => (
+                <div className="profile-menu-notification-row" key={notification.notification_id}>
+                  <button
+                    type="button"
+                    onClick={() => openDispatchNotification(notification)}
+                    aria-label={`Open ${String(notification.notification_type).replaceAll('_', ' ').toLowerCase()} notification`}
+                    className={`profile-menu-notification-open ${notification.read_at ? 'is-read' : 'is-unread'}`}
+                  >
+                    <span className="block text-[10px] font-bold text-slate-800">
+                      {String(notification.notification_type).replaceAll('_', ' ').toLowerCase()}
+                    </span>
+                    <span className="block text-[8px] text-slate-500">
+                      {new Date(notification.created_at).toLocaleString()}
+                      {!notification.read_at ? ' · tap to open' : ' · tap to view'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => clearDispatchNotification(notification)}
+                    disabled={clearingAllDispatchNotifications || clearingDispatchNotificationId === notification.notification_id}
+                    aria-label={`Clear ${String(notification.notification_type).replaceAll('_', ' ').toLowerCase()} notification`}
+                    className="profile-menu-clear-notification"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               ))}
             </section>
           )}
@@ -2375,6 +2464,8 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     setShowCandidateMap(false);
     setShowDeliveryMap(false);
     setMapExpanded(false);
+    setShowSendReceiveModal(false);
+    setIsDropLagSendFlow(false);
     const assignedDriverId = currentUser.role === 'DRIVER' ? currentUser.id : '';
     const pickupAddress = routeOriginAddress.trim();
     const pickupCoordinates = routeOriginCoordinates[currentUser.id]
@@ -2393,6 +2484,106 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     }));
     setShowAddStopModal(false);
     setShowDeliveryTypePicker(true);
+  };
+
+  const openDropLagSendFlow = () => {
+    setShowCandidateMap(false);
+    setShowDeliveryMap(false);
+    setShowAddStopModal(false);
+    setShowDeliveryTypePicker(false);
+    setMapExpanded(false);
+    setIsDropLagSendFlow(true);
+    setDropLagDeliveryMode('SEND');
+    setDeliveryBookingStep('RIDE');
+    setDeliveryOfferError('');
+    setPickupLocationError('');
+    setNewStopForm(previous => ({
+      ...previous,
+      requiredVehicleType: '',
+      assignedDriverId: ''
+    }));
+    setDeliveryAddresses([createDeliveryAddressDraft()]);
+    setCancelRiderStage('');
+    setCancelRiderReason('');
+    setShowSendReceiveModal(true);
+  };
+
+  const startDropLagDelivery = mode => {
+    const savedOrigin = routeOriginAddress.trim();
+    const savedCoordinates = routeOriginCoordinates[currentUser.id]
+      || (() => {
+        const match = savedOrigin.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+        return match ? { lat: Number(match[1]), lng: Number(match[2]) } : { lat: null, lng: null };
+      })();
+    const pickupAddress = mode === 'SEND' ? savedOrigin : '';
+    const deliveryAddress = mode === 'RECEIVE' ? savedOrigin : '';
+    const deliveryCoordinates = mode === 'RECEIVE' ? savedCoordinates : { lat: null, lng: null };
+
+    setDropLagDeliveryMode(mode);
+    setNewStopForm(previous => ({
+      ...previous,
+      requiredVehicleType: '',
+      pickupAddress,
+      pickupLat: mode === 'SEND' ? savedCoordinates.lat : null,
+      pickupLng: mode === 'SEND' ? savedCoordinates.lng : null,
+      address: deliveryAddress,
+      lat: deliveryCoordinates.lat,
+      lng: deliveryCoordinates.lng
+    }));
+    setDeliveryAddresses([{
+      ...createDeliveryAddressDraft(),
+      address: deliveryAddress,
+      lat: deliveryCoordinates.lat,
+      lng: deliveryCoordinates.lng
+    }]);
+    setDeliveryOfferError('');
+    setPickupLocationError('');
+    setShowSendReceiveModal(false);
+    setShowAddStopModal(true);
+  };
+
+  const returnToAdminOverview = () => {
+    setShowSendReceiveModal(false);
+    setShowDeliveryTypePicker(false);
+    setShowAddStopModal(false);
+    setShowDeliveryMap(false);
+    setShowCandidateMap(false);
+    setMapExpanded(false);
+    setIsDropLagSendFlow(false);
+    setCancelRiderStage('');
+    setCancelRiderReason('');
+    setActiveAdminView('OVERVIEW');
+  };
+
+  const continueDropLagRoute = () => {
+    const pickupAddress = newStopForm.pickupAddress.trim();
+    if (!pickupAddress || deliveryAddresses.length === 0
+      || deliveryAddresses.some(destination => !destination.address.trim())) {
+      setDeliveryOfferError('Enter a pickup address and at least one delivery address.');
+      return;
+    }
+    if (!Number.isFinite(newStopForm.pickupLat) || !Number.isFinite(newStopForm.pickupLng)
+      || deliveryAddresses.some(destination =>
+        !Number.isFinite(destination.lat) || !Number.isFinite(destination.lng))) {
+      setDeliveryOfferError('Choose each address from the suggestions so the courier can follow the route.');
+      return;
+    }
+    setDeliveryOfferError('');
+    setShowAddStopModal(false);
+    setShowDeliveryTypePicker(true);
+  };
+
+  const continueDropLagRideSelection = () => {
+    if (!newStopForm.requiredVehicleType) {
+      setDeliveryOfferError('Choose a delivery type to continue.');
+      return;
+    }
+    setDeliveryOfferError('');
+    setShowDeliveryTypePicker(false);
+    setShowDeliveryMap(true);
+    setDeliveryBookingStep('PICKUP');
+    setDeliveryBookingSheetExpanded(true);
+    setMapExpanded(true);
   };
 
   const useCurrentLocationForPickup = async () => {
@@ -2496,10 +2687,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       !destination.address.trim()
       || !Number.isFinite(destination.lat)
       || !Number.isFinite(destination.lng)
-      || !destination.receiverPhone.trim()
+      || (!isDropLagSendFlow && !destination.receiverPhone.trim())
     );
     if (hasIncompleteAddress) {
-      setDeliveryOfferError('Complete the current delivery address and recipient phone before adding another stop.');
+      setDeliveryOfferError(isDropLagSendFlow
+        ? 'Select the current delivery address before adding another stop.'
+        : 'Complete the current delivery address and recipient phone before adding another stop.');
       return;
     }
     setDeliveryOfferError('');
@@ -2557,6 +2750,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
   const selectDeliveryType = vehicleType => {
     setNewStopForm(previous => ({ ...previous, requiredVehicleType: vehicleType }));
     setDeliveryOfferError('');
+    if (isDropLagSendFlow) return;
     setShowDeliveryMap(false);
     setMapExpanded(false);
     setShowDeliveryTypePicker(false);
@@ -2605,10 +2799,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
     }
   };
 
-  const cancelDriverAssignment = async stop => {
+  const cancelDriverAssignment = async (stop, { confirmed = false } = {}) => {
     const assignedDriver = users.find(user => user.id === stop.assignedDriverId);
     const driverName = assignedDriver?.name || 'this rider';
-    if (!window.confirm(`Remove ${driverName} from this delivery? The delivery will stay open so you can find another rider.`)) return;
+    if (!confirmed && !window.confirm(`Remove ${driverName} from this delivery? The delivery will stay open so you can find another rider.`)) {
+      return false;
+    }
     setCancellingAssignmentId(stop.id);
     setAssignmentActionError('');
     try {
@@ -2618,17 +2814,43 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       });
       const refreshed = await apiRequest('/api/stops');
       setStops(refreshed.stops);
+      setDeliveryOffers(previous => previous.filter(offer =>
+        offer.stop?.id !== stop.id || offer.status !== 'ACCEPTED'
+      ));
       if (result.routeSequenceWarning) setAssignmentActionError(result.routeSequenceWarning);
       setDeliverySearchFeedback({
         stopId: stop.id,
         state: 'empty',
         message: `${driverName} was removed. The delivery is still open; find another rider when ready.`
       });
+      return true;
     } catch (error) {
       console.error('Could not remove the assigned rider:', error);
       setAssignmentActionError(error.message);
+      return false;
     } finally {
       setCancellingAssignmentId('');
+    }
+  };
+
+  const finishDropLagCancellation = async () => {
+    if (!bookingStop || !cancelRiderReason || cancellingBookingRider) return;
+    setCancellingBookingRider(true);
+    setAssignmentActionError('');
+    try {
+      const cancelled = await cancelDriverAssignment(bookingStop, { confirmed: true });
+      if (!cancelled) return;
+      setDeliverySearchFeedback({
+        stopId: bookingStop.id,
+        state: 'empty',
+        message: `The rider was removed. Reason: ${cancelRiderReason}. The delivery is still open so you can search again.`
+      });
+      setSelectedBookingRiderId('');
+      setDeliveryBookingStep('SEARCHING');
+      setCancelRiderStage('');
+      setCancelRiderReason('');
+    } finally {
+      setCancellingBookingRider(false);
     }
   };
 
@@ -2841,25 +3063,27 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         });
         setDeliveryBookingStep(riderCount > 0 ? 'SEARCHING' : 'RIDERS');
       }
-      setNewStopForm({
-        pickupAddress,
-        pickupLat: newStopForm.pickupLat,
-        pickupLng: newStopForm.pickupLng,
-        address: '',
-        lat: null,
-        lng: null,
-        assignedDriverId: activeDriverId,
-        requiredVehicleType: '',
-        priority: 'NORMAL',
-        timeWindow: '10:00 - 13:00',
-        packages: 1,
-        packageDescription: '',
-        packageWeightKg: '',
-        packageSize: '',
-        riderEarningsNgn: '',
-        deadlineAt: ''
-      });
-      setDeliveryAddresses([createDeliveryAddressDraft()]);
+      if (!isDropLagSendFlow) {
+        setNewStopForm({
+          pickupAddress,
+          pickupLat: newStopForm.pickupLat,
+          pickupLng: newStopForm.pickupLng,
+          address: '',
+          lat: null,
+          lng: null,
+          assignedDriverId: activeDriverId,
+          requiredVehicleType: '',
+          priority: 'NORMAL',
+          timeWindow: '10:00 - 13:00',
+          packages: 1,
+          packageDescription: '',
+          packageWeightKg: '',
+          packageSize: '',
+          riderEarningsNgn: '',
+          deadlineAt: ''
+        });
+        setDeliveryAddresses([createDeliveryAddressDraft()]);
+      }
       setShowAddStopModal(false);
       if (!findRider) {
         setShowDeliveryMap(false);
@@ -4401,6 +4625,19 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
   return (
     <>
     {brandSplash}
+    {dispatchNotificationError && !profileMenuOpen && createPortal(
+      <div className="profile-menu-notification-toast" role="alert">
+        <span>{dispatchNotificationError}</span>
+        <button
+          type="button"
+          onClick={() => setDispatchNotificationError('')}
+          aria-label="Dismiss notification error"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>,
+      document.body
+    )}
     <div className={`app-shell ${currentUser.role === 'ADMIN' ? 'admin-dashboard' : 'driver-dashboard'} ${currentUser.role === 'ADMIN' && activeAdminView === 'ROUTES' ? 'is-route-planner' : ''} flex h-dvh min-h-0 w-full flex-col overflow-y-auto bg-slate-950 font-sans text-slate-100 ${currentUser.role === 'DRIVER' ? 'select-text' : 'select-none'} md:flex-row md:overflow-hidden`}>
       {currentUser.role === 'DRIVER' ? (
         <RiderDashboard
@@ -4561,11 +4798,12 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           <button
             type="button"
             className="admin-sidebar-profile"
-            aria-expanded={profileMenuOpen}
-            aria-label={`Open profile for ${currentUser.name || 'administrator'}`}
+            aria-current={activeAdminView === 'SETTINGS' ? 'page' : undefined}
+            aria-label={`Open profile settings for ${currentUser.name || 'administrator'}`}
             onClick={() => {
               setMobileSidebarOpen(false);
-              setProfileMenuOpen(open => !open);
+              setProfileMenuOpen(false);
+              setActiveAdminView('SETTINGS');
             }}
           >
             <span className="admin-sidebar-profile-avatar" aria-hidden="true">
@@ -5630,7 +5868,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           profileMenu={profileMenu}
           search={dashboardSearchQuery}
           onSearchChange={setDashboardSearchQuery}
-          onStartDelivery={openAddStopModal}
+          onStartDelivery={openDropLagSendFlow}
           onTrackDriver={(driverId, stopId) => {
             selectDriverToTrack(driverId);
             setSelectedStopId(stopId || null);
@@ -5648,6 +5886,8 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           onStopUpdate={updatedStop => setStops(previous => previous.map(stop =>
             stop.id === updatedStop.id ? updatedStop : stop
           ))}
+          notificationDeliveryId={dispatchNotificationDeliveryId}
+          onNotificationNavigationComplete={setDispatchNotificationDeliveryId}
         />
       ) : currentUser.role === 'ADMIN' && activeAdminView === 'LEGACY_ANALYTICS' ? (
       <main className="flex min-h-[42dvh] flex-1 flex-col overflow-y-auto bg-violet-50 p-4 text-slate-950 sm:p-6 md:min-h-0 md:p-8">
@@ -5893,7 +6133,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
               ? 'is-rider-profile'
               : activeDeliveryBookingStep === 'RIDERS'
               ? 'is-rider-directory'
-              : `rounded-t-3xl sm:bottom-4 sm:rounded-3xl ${deliveryBookingSheetExpanded ? 'max-h-[82dvh]' : 'max-h-[43dvh]'}`
+              : `rounded-t-3xl sm:bottom-4 sm:rounded-3xl ${activeDeliveryBookingStep === 'REVIEW' ? 'max-h-[92dvh]' : deliveryBookingSheetExpanded ? 'max-h-[82dvh]' : 'max-h-[43dvh]'}`
           }`}
         >
           {!['RIDERS', 'RIDER_CHAT'].includes(activeDeliveryBookingStep) && (
@@ -5989,10 +6229,10 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
               ) : (
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-violet-700">
-                    {activeDeliveryBookingStep === 'RIDE' ? 'Choose a delivery' : activeDeliveryBookingStep === 'PICKUP' ? 'Confirm your route' : activeDeliveryBookingStep === 'SEARCHING' ? 'Finding a rider' : activeDeliveryBookingStep === 'MATCHED' ? 'Rider found' : activeDeliveryBookingStep === 'CHAT' ? 'Delivery chat' : 'Page 3 · Rider directory'}
+                    {activeDeliveryBookingStep === 'RIDE' ? 'Choose a delivery' : activeDeliveryBookingStep === 'PICKUP' ? 'Confirm your route' : activeDeliveryBookingStep === 'REVIEW' ? 'Delivery details' : activeDeliveryBookingStep === 'SEARCHING' ? 'Finding a rider' : activeDeliveryBookingStep === 'MATCHED' ? 'Rider found' : activeDeliveryBookingStep === 'CHAT' ? 'Delivery chat' : 'Page 3 · Rider directory'}
                   </p>
                   <h2 id="delivery-map-title" className="mt-1 text-lg font-extrabold">
-                    {activeDeliveryBookingStep === 'RIDE' ? 'Select your ride' : activeDeliveryBookingStep === 'PICKUP' ? 'Confirm pickup location' : activeDeliveryBookingStep === 'SEARCHING' ? 'Searching nearby riders' : activeDeliveryBookingStep === 'MATCHED' ? bookingAcceptedOffer?.rider?.name || 'Your rider accepted' : activeDeliveryBookingStep === 'CHAT' ? `Message ${bookingAcceptedOffer?.rider?.name || 'your rider'}` : riderDirectoryFilter === 'OUT_FOR_DELIVERY' ? 'Riders out for delivery' : 'All riders'}
+                    {activeDeliveryBookingStep === 'RIDE' ? 'Select your ride' : activeDeliveryBookingStep === 'PICKUP' ? 'Confirm pickup spot' : activeDeliveryBookingStep === 'REVIEW' ? 'Review delivery' : activeDeliveryBookingStep === 'SEARCHING' ? 'Searching nearby riders' : activeDeliveryBookingStep === 'MATCHED' ? bookingAcceptedOffer?.rider?.name || 'Your rider accepted' : activeDeliveryBookingStep === 'CHAT' ? `Message ${bookingAcceptedOffer?.rider?.name || 'your rider'}` : riderDirectoryFilter === 'OUT_FOR_DELIVERY' ? 'Riders out for delivery' : 'All riders'}
                   </h2>
                   {activeDeliveryBookingStep === 'RIDERS' && (
                     <p className="mt-1 text-xs text-slate-500">
@@ -6002,6 +6242,17 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                 </div>
               )}
               <div className="flex shrink-0 items-center gap-2">
+                {isDropLagSendFlow && (
+                  <button
+                    type="button"
+                    onClick={returnToAdminOverview}
+                    aria-label="Return to overview"
+                    title="Return to overview"
+                    className="grid h-9 w-9 place-items-center rounded-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  >
+                    <Home className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
                 {['RIDERS', 'RIDER_CHAT'].includes(activeDeliveryBookingStep) && selectedBookingRider && (
                   selectedBookingRider.phone ? (
                     <a
@@ -6040,7 +6291,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     <MessageSquare className="h-5 w-5" />
                   </button>
                 )}
-                {['RIDE', 'PICKUP'].includes(activeDeliveryBookingStep) && (
+                {['RIDE', 'PICKUP', 'REVIEW'].includes(activeDeliveryBookingStep) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -6050,7 +6301,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     }}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
                   >
-                    Edit details
+                    {isDropLagSendFlow ? 'Edit route' : 'Edit details'}
                   </button>
                 )}
                 <button
@@ -6168,12 +6419,16 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                               <p className="mt-1 break-words text-sm font-bold text-slate-900">
                                 {destination.address || 'Address not selected'}
                               </p>
-                              <p className="mt-1 text-xs text-slate-600">
-                                Receiver: {destination.name || 'Not provided'}
-                              </p>
-                              <p className="text-xs text-slate-600">
-                                Phone: {destination.receiverPhone || 'Not provided'}
-                              </p>
+                              {!isDropLagSendFlow && (
+                                <>
+                                  <p className="mt-1 text-xs text-slate-600">
+                                    Receiver: {destination.name || 'Not provided'}
+                                  </p>
+                                  <p className="text-xs text-slate-600">
+                                    Phone: {destination.receiverPhone || 'Not provided'}
+                                  </p>
+                                </>
+                              )}
                             </li>
                           ))}
                         </ol>
@@ -6182,11 +6437,23 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                   </div>
                 </div>
                 <div className="mt-3 rounded-2xl bg-slate-50 p-3">
-                  <div>
+                  <div className="flex items-center gap-3">
+                    {selectedDeliveryType?.image && (
+                      <img
+                        src={selectedDeliveryType.image}
+                        alt=""
+                        aria-hidden="true"
+                        className="h-12 w-16 shrink-0 object-contain"
+                      />
+                    )}
+                    <div>
                     <p className="text-xs font-extrabold text-slate-900">
                       {DELIVERY_TYPES.find(item => item.vehicleType === newStopForm.requiredVehicleType)?.label || 'Delivery'}
                     </p>
-                    <p className="text-[10px] text-slate-500">{newStopForm.packages} package(s) for the trip</p>
+                    <p className="text-[10px] text-slate-500">
+                      {isDropLagSendFlow ? 'Selected delivery type' : `${newStopForm.packages} package(s) for the trip`}
+                    </p>
+                    </div>
                   </div>
                 </div>
                 {deliveryOfferError && (
@@ -6197,26 +6464,43 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                 <div className="mt-4 flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => setDeliveryBookingStep('RIDE')}
+                    onClick={() => {
+                      if (isDropLagSendFlow) {
+                        setShowDeliveryMap(false);
+                        setShowDeliveryTypePicker(true);
+                        setMapExpanded(false);
+                      } else {
+                        setDeliveryBookingStep('RIDE');
+                      }
+                    }}
                     className="rounded-xl border border-slate-300 px-3 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
                   >
                     Back
                   </button>
+                  {!isDropLagSendFlow && (
+                    <button
+                      type="button"
+                      onClick={openManualDeliveryForm}
+                      disabled={creatingDelivery || (deliveryAddresses.length >= MAX_DELIVERY_ADDRESSES
+                        && deliveryAddresses.every(destination =>
+                          destination.address.trim()
+                          && Number.isFinite(destination.lat)
+                          && Number.isFinite(destination.lng)))}
+                      className="rounded-xl border border-slate-300 px-3 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Add Stop Manually
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={openManualDeliveryForm}
-                    disabled={creatingDelivery || (deliveryAddresses.length >= MAX_DELIVERY_ADDRESSES
-                      && deliveryAddresses.every(destination =>
-                        destination.address.trim()
-                        && Number.isFinite(destination.lat)
-                        && Number.isFinite(destination.lng)))}
-                    className="rounded-xl border border-slate-300 px-3 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Add Stop Manually
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => createDeliveryStop(true)}
+                    onClick={() => {
+                      if (isDropLagSendFlow) {
+                        setDeliveryOfferError('');
+                        setDeliveryBookingStep('REVIEW');
+                      } else {
+                        void createDeliveryStop(true);
+                      }
+                    }}
                     disabled={creatingDelivery
                       || !Number.isFinite(newStopForm.pickupLat)
                       || !Number.isFinite(newStopForm.pickupLng)
@@ -6225,10 +6509,136 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                         !Number.isFinite(destination.lat) || !Number.isFinite(destination.lng))}
                     className="min-w-32 flex-1 rounded-xl bg-violet-700 px-4 py-3 text-sm font-extrabold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {creatingDelivery ? 'Confirming pickup…' : 'Confirm pickup'}
+                    {creatingDelivery
+                      ? 'Please wait…'
+                      : isDropLagSendFlow ? 'Continue' : 'Confirm pickup'}
                   </button>
                 </div>
               </>
+            )}
+
+            {activeDeliveryBookingStep === 'REVIEW' && (
+              <div className="customer-send-review">
+                <section className="customer-send-review-card" aria-label="Delivery route">
+                  <div className="customer-send-review-heading">
+                    <h3>Route</h3>
+                    <span>{dropLagDeliveryMode === 'SEND' ? 'DropLag Send' : 'DropLag Receive'}</span>
+                  </div>
+                  <div className="customer-send-review-route">
+                    <span className="customer-route-indicator customer-route-indicator-pickup" aria-hidden="true" />
+                    <div>
+                      <span>Pickup</span>
+                      <strong>{newStopForm.pickupAddress || 'Pickup address'}</strong>
+                    </div>
+                  </div>
+                  {deliveryAddresses.map((destination, index) => (
+                    <div className="customer-send-review-route" key={destination.id}>
+                      <span className="customer-route-indicator customer-route-indicator-dropoff" aria-hidden="true" />
+                      <div>
+                        <span>{deliveryAddresses.length > 1 ? `Delivery ${index + 1}` : 'Delivery address'}</span>
+                        <strong>{destination.address || 'Delivery address'}</strong>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+
+                <section className="customer-send-review-card" aria-label="Delivery type">
+                  <div className="customer-send-review-vehicle">
+                    {selectedDeliveryType?.image && (
+                      <img src={selectedDeliveryType.image} alt="" aria-hidden="true" />
+                    )}
+                    <div>
+                      <span>Delivery type</span>
+                      <strong>{selectedDeliveryType?.label || 'Choose a courier'}</strong>
+                      <small>No delivery price is shown at this stage.</small>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="customer-send-review-card" aria-label="Recipient details">
+                  <h3>Receiver</h3>
+                  {deliveryAddresses.map((destination, index) => (
+                    <div className="customer-send-review-recipient" key={destination.id}>
+                      {deliveryAddresses.length > 1 && <h4>Delivery {index + 1}</h4>}
+                      <label>
+                        <span>Name</span>
+                        <input
+                          type="text"
+                          autoComplete="name"
+                          value={destination.name}
+                          onChange={event => updateDeliveryProfile(destination.id, 'name', event.target.value)}
+                          placeholder="Receiver name"
+                          className="customer-send-review-input"
+                        />
+                      </label>
+                      <label>
+                        <span>Phone number <b>(required)</b></span>
+                        <input
+                          type="tel"
+                          autoComplete="tel"
+                          value={destination.receiverPhone}
+                          onChange={event => updateDeliveryProfile(destination.id, 'receiverPhone', event.target.value)}
+                          placeholder="e.g. +234 801 234 5678"
+                          className="customer-send-review-input"
+                        />
+                      </label>
+                      <label>
+                        <span>Email <b>(optional)</b></span>
+                        <input
+                          type="email"
+                          autoComplete="email"
+                          value={destination.receiverEmail || ''}
+                          onChange={event => updateDeliveryProfile(destination.id, 'receiverEmail', event.target.value)}
+                          placeholder="recipient@example.com"
+                          className="customer-send-review-input"
+                        />
+                      </label>
+                    </div>
+                  ))}
+                </section>
+
+                <section className="customer-send-review-requirements">
+                  <h3>Check requirements</h3>
+                  <p>Pack the item securely and make sure it is suitable for the selected courier.</p>
+                  <label>
+                    <span>What are you sending? <b>(optional)</b></span>
+                    <input
+                      type="text"
+                      value={newStopForm.packageDescription}
+                      onChange={event => setNewStopForm(previous => ({
+                        ...previous,
+                        packageDescription: event.target.value
+                      }))}
+                      placeholder="Brief item description"
+                      className="customer-send-review-input"
+                    />
+                  </label>
+                </section>
+
+                {deliveryOfferError && (
+                  <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                    {deliveryOfferError}
+                  </p>
+                )}
+
+                <div className="customer-send-review-actions">
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryBookingStep('PICKUP')}
+                    className="customer-send-review-back"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void createDeliveryStop(true)}
+                    disabled={creatingDelivery}
+                    className="customer-route-search-button"
+                  >
+                    {creatingDelivery ? 'Confirming delivery…' : 'Confirm delivery'}
+                  </button>
+                </div>
+              </div>
             )}
 
             {activeDeliveryBookingStep === 'SEARCHING' && (
@@ -6273,49 +6683,159 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
             )}
 
             {activeDeliveryBookingStep === 'MATCHED' && (
-              <div className="space-y-4">
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
-                  <div className="flex items-center gap-3">
-                    <div className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-emerald-100 text-lg font-extrabold text-emerald-800">
-                      {(bookingAcceptedOffer?.rider?.name || 'R').slice(0, 1).toUpperCase()}
+              isDropLagSendFlow ? (
+                <div className="customer-matched-tracking">
+                  <section className="customer-send-review-card">
+                    <p className="customer-matched-status">Courier contacted</p>
+                    <p className="customer-matched-description">Your courier accepted the delivery and is preparing for pickup.</p>
+                    <div className="customer-matched-rider">
+                      <span className="customer-matched-avatar" aria-hidden="true">
+                        {(bookingAcceptedOffer?.rider?.name || 'R').slice(0, 1).toUpperCase()}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <strong>{bookingAcceptedOffer?.rider?.name || 'Your courier'}</strong>
+                        <span>
+                          {[bookingAcceptedOffer?.rider?.vehicle, bookingAcceptedOffer?.rider?.zone]
+                            .filter(Boolean)
+                            .join(' · ') || 'DropLag courier'}
+                        </span>
+                      </div>
+                      {bookingAcceptedOffer?.rider?.phone ? (
+                        <a
+                          href={`tel:${bookingAcceptedOffer.rider.phone}`}
+                          aria-label={`Call ${bookingAcceptedOffer.rider.name}`}
+                          className="customer-matched-call"
+                        >
+                          <Phone className="h-5 w-5" aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <span className="customer-matched-call is-disabled" aria-label="Courier phone unavailable">
+                          <Phone className="h-5 w-5" aria-hidden="true" />
+                        </span>
+                      )}
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-base font-extrabold text-slate-900">{bookingAcceptedOffer?.rider?.name || 'Rider accepted'}</p>
-                      <p className="text-xs text-slate-600">
-                        {[bookingAcceptedOffer?.rider?.vehicle, bookingAcceptedOffer?.rider?.zone].filter(Boolean).join(' · ') || 'Your rider is preparing for pickup'}
-                      </p>
-                      <p className="mt-1 text-[10px] font-bold text-emerald-800">Accepted your delivery request</p>
+                    <div className="customer-matched-actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const riderId = bookingAcceptedOffer?.rider?.id;
+                          if (!riderId || !bookingStop) return;
+                          setSelectedBookingRiderId(riderId);
+                          setSelectedRiderChatDeliveryId(bookingStop.id);
+                          setDeliveryBookingStep('RIDER_CHAT');
+                        }}
+                        disabled={!bookingAcceptedOffer?.rider?.id || !bookingStop}
+                      >
+                        <MessageSquare className="h-5 w-5" aria-hidden="true" />
+                        Message courier
+                      </button>
+                      <button
+                        type="button"
+                        className="customer-matched-cancel"
+                        onClick={() => {
+                          setCancelRiderReason('');
+                          setCancelRiderStage('CONFIRM');
+                        }}
+                        disabled={!bookingStop?.assignedDriverId || cancellingBookingRider}
+                      >
+                        Cancel rider
+                      </button>
                     </div>
+                  </section>
+
+                  <section className="customer-send-review-card">
+                    <div className="customer-send-review-heading">
+                      <h3>Route</h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDeliveryMap(false);
+                          setShowAddStopModal(true);
+                          setMapExpanded(false);
+                        }}
+                      >
+                        Edit
+                      </button>
+                    </div>
+                    <div className="customer-send-review-route">
+                      <span className="customer-route-indicator customer-route-indicator-pickup" aria-hidden="true" />
+                      <div>
+                        <span>Pickup</span>
+                        <strong>{bookingStop?.pickupAddress || newStopForm.pickupAddress}</strong>
+                      </div>
+                    </div>
+                    {(isDropLagSendFlow ? deliveryAddresses : [{ address: bookingStop?.address }])
+                      .map((destination, index) => (
+                        <div className="customer-send-review-route" key={destination.id || `delivery-${index}`}>
+                          <span className="customer-route-indicator customer-route-indicator-dropoff" aria-hidden="true" />
+                          <div>
+                            <span>{deliveryAddresses.length > 1 ? `Delivery ${index + 1}` : 'Delivery address'}</span>
+                            <strong>{destination.address || bookingStop?.address || 'Delivery address'}</strong>
+                          </div>
+                        </div>
+                      ))}
+                  </section>
+
+                  <section className="customer-send-review-card customer-matched-category">
+                    {selectedDeliveryType?.image && (
+                      <img src={selectedDeliveryType.image} alt="" aria-hidden="true" />
+                    )}
+                    <div>
+                      <span>Delivery type</span>
+                      <strong>{selectedDeliveryType?.label || bookingStop?.requiredVehicleType || 'Delivery'}</strong>
+                    </div>
+                  </section>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+                    <div className="flex items-center gap-3">
+                      <div className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-emerald-100 text-lg font-extrabold text-emerald-800">
+                        {(bookingAcceptedOffer?.rider?.name || 'R').slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-base font-extrabold text-slate-900">{bookingAcceptedOffer?.rider?.name || 'Rider accepted'}</p>
+                        <p className="text-xs text-slate-600">
+                          {[bookingAcceptedOffer?.rider?.vehicle, bookingAcceptedOffer?.rider?.zone].filter(Boolean).join(' · ') || 'Your rider is preparing for pickup'}
+                        </p>
+                        <p className="mt-1 text-[10px] font-bold text-emerald-800">Accepted your delivery request</p>
+                      </div>
+                    </div>
+                    <p className="mt-3 text-xs text-slate-600">{bookingStop?.pickupAddress || 'Pickup'} → {bookingStop?.address || 'Drop-off'}</p>
                   </div>
-                  <p className="mt-3 text-xs text-slate-600">{bookingStop?.pickupAddress || 'Pickup'} → {bookingStop?.address || 'Drop-off'}</p>
-                </div>
-                <div className="flex gap-2">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!bookingAcceptedOffer?.rider?.id || !bookingStop) return;
+                        setSelectedBookingRiderId(bookingAcceptedOffer.rider.id);
+                        setSelectedRiderChatDeliveryId(bookingStop.id);
+                        setDeliveryBookingStep('RIDER_CHAT');
+                      }}
+                      className="flex-1 rounded-xl bg-violet-700 px-4 py-3 text-sm font-extrabold text-white hover:bg-violet-800"
+                    >
+                      <MessageSquare className="mr-2 inline h-4 w-4" />Message rider
+                    </button>
+                    <a
+                      href={bookingAcceptedOffer?.rider?.phone ? `tel:${bookingAcceptedOffer.rider.phone}` : undefined}
+                      aria-disabled={!bookingAcceptedOffer?.rider?.phone}
+                      className="flex-1 rounded-xl border border-slate-200 px-4 py-3 text-center text-sm font-extrabold text-slate-800 hover:bg-slate-50"
+                    >
+                      <Phone className="mr-2 inline h-4 w-4" />Call rider
+                    </a>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setDeliveryBookingStep('CHAT')}
-                    className="flex-1 rounded-xl bg-violet-700 px-4 py-3 text-sm font-extrabold text-white hover:bg-violet-800"
+                    onClick={() => {
+                      setSelectedBookingRiderId('');
+                      setDeliveryBookingStep('RIDERS');
+                    }}
+                    className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
                   >
-                    <MessageSquare className="mr-2 inline h-4 w-4" />Message rider
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeliveryBookingStep('CHAT')}
-                    className="flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm font-extrabold text-slate-800 hover:bg-slate-50"
-                  >
-                    <Phone className="mr-2 inline h-4 w-4" />Voice call
+                    See all riders
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedBookingRiderId('');
-                    setDeliveryBookingStep('RIDERS');
-                  }}
-                  className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
-                >
-                  See all riders
-                </button>
-              </div>
+              )
             )}
 
             {activeDeliveryBookingStep === 'CHAT' && (
@@ -6676,8 +7196,239 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         </section>
       )}
 
+      {cancelRiderStage && isDropLagSendFlow && createPortal(
+        <div
+          className="customer-cancel-backdrop"
+          role="presentation"
+          onMouseDown={event => {
+            if (event.target === event.currentTarget && !cancellingBookingRider) {
+              setCancelRiderStage('');
+            }
+          }}
+        >
+          <section
+            className={`customer-cancel-dialog ${cancelRiderStage === 'REASON' ? 'is-reasons' : 'is-confirm'}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="customer-cancel-title"
+            onMouseDown={event => event.stopPropagation()}
+          >
+            {cancelRiderStage === 'CONFIRM' ? (
+              <>
+                <button
+                  type="button"
+                  className="customer-cancel-close"
+                  onClick={() => setCancelRiderStage('')}
+                  aria-label="Close cancellation confirmation"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+                <span className="customer-cancel-illustration" aria-hidden="true">
+                  <Truck className="h-12 w-12" />
+                  <XCircle className="customer-cancel-illustration-mark h-10 w-10" />
+                </span>
+                <h2 id="customer-cancel-title">Courier is on the way</h2>
+                <p>Do you really want to cancel this delivery?</p>
+                <button
+                  type="button"
+                  className="customer-cancel-primary"
+                  onClick={() => {
+                    setAssignmentActionError('');
+                    setCancelRiderReason('');
+                    setCancelRiderStage('REASON');
+                  }}
+                >
+                  Cancel delivery
+                </button>
+                <button
+                  type="button"
+                  className="customer-cancel-secondary"
+                  onClick={() => setCancelRiderStage('')}
+                >
+                  Wait for courier
+                </button>
+              </>
+            ) : (
+              <>
+                <header className="customer-cancel-reason-header">
+                  <button
+                    type="button"
+                    onClick={() => setCancelRiderStage('')}
+                    aria-label="Close cancellation reasons"
+                  >
+                    <X className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  <h2 id="customer-cancel-title">What went wrong?</h2>
+                </header>
+                <div className="customer-cancel-reasons">
+                  {DELIVERY_CANCELLATION_REASONS.map(reason => (
+                    <label className="customer-cancel-reason" key={reason}>
+                      <span>{reason}</span>
+                      <input
+                        type="radio"
+                        name="delivery-cancellation-reason"
+                        value={reason}
+                        checked={cancelRiderReason === reason}
+                        onChange={() => setCancelRiderReason(reason)}
+                      />
+                      {reason === 'Other' && <ChevronRight className="h-5 w-5" aria-hidden="true" />}
+                    </label>
+                  ))}
+                  {cancelRiderReason === 'Other' && (
+                    <label className="customer-cancel-other">
+                      <span>Tell us more <small>(optional)</small></span>
+                      <textarea
+                        rows={3}
+                        placeholder="Share a little more about the issue"
+                        aria-label="Additional cancellation details"
+                      />
+                    </label>
+                  )}
+                  {assignmentActionError && (
+                    <p className="customer-cancel-error" role="alert">{assignmentActionError}</p>
+                  )}
+                </div>
+                <footer className="customer-cancel-footer">
+                  <button
+                    type="button"
+                    className="customer-cancel-done"
+                    onClick={() => void finishDropLagCancellation()}
+                    disabled={!cancelRiderReason || cancellingBookingRider}
+                  >
+                    {cancellingBookingRider ? 'Cancelling…' : 'Done'}
+                  </button>
+                </footer>
+              </>
+            )}
+          </section>
+        </div>,
+        document.body
+      )}
+
+      {showSendReceiveModal && currentUser.role === 'ADMIN' && (
+        <section
+          className="customer-send-receive-home"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="drop-lag-send-title"
+        >
+          <header className="customer-send-receive-header">
+            <div>
+              <span>DropLag</span>
+              <h2 id="drop-lag-send-title">DropLag Send</h2>
+            </div>
+            <button type="button" onClick={returnToAdminOverview} aria-label="Return to overview">
+              <Home className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </header>
+          <main className="customer-send-receive-content">
+            <h3>Do you want to send or receive items?</h3>
+            <div className="customer-send-receive-options">
+              <button type="button" onClick={() => startDropLagDelivery('SEND')}>
+                <span className="customer-send-receive-icon">
+                  <img
+                    src="https://res.cloudinary.com/djfkcfltf/image/upload/v1796395047/Wings_of_Swift_Delivery_iltjmm.png"
+                    alt=""
+                    aria-hidden="true"
+                  />
+                </span>
+                <strong>Send</strong>
+                <span>Send an item from a pickup location</span>
+              </button>
+              <button type="button" onClick={() => startDropLagDelivery('RECEIVE')}>
+                <span className="customer-send-receive-icon">
+                  <img
+                    src="https://res.cloudinary.com/djfkcfltf/image/upload/v1796395044/Hands_Presenting_a_Shipping_Box_a4sbsm.png"
+                    alt=""
+                    aria-hidden="true"
+                  />
+                </span>
+                <strong>Receive</strong>
+                <span>Arrange a pickup and receive an item</span>
+              </button>
+            </div>
+          </main>
+        </section>
+      )}
+
       {/* --- BUSINESS DELIVERY HOME --- */}
       {currentUser.role === 'ADMIN' && showDeliveryTypePicker && (
+        isDropLagSendFlow ? (
+          <section
+            className="customer-booking-home customer-flow-vehicle-picker"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delivery-type-picker-title"
+          >
+            <header className="customer-flow-header">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDeliveryTypePicker(false);
+                  setShowAddStopModal(true);
+                }}
+                aria-label="Back to route"
+              >
+                <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+              </button>
+              <h2>Choose delivery type</h2>
+              <button type="button" onClick={returnToAdminOverview} aria-label="Return to overview">
+                <Home className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </header>
+            <main className="customer-booking-content">
+              <h3 id="delivery-type-picker-title" className="customer-flow-step-title">
+                Choose the courier for your {dropLagDeliveryMode === 'SEND' ? 'delivery' : 'pickup'}
+              </h3>
+              <div className="customer-booking-vehicles">
+                {['MOTORCYCLE', 'CAR', 'BICYCLE'].map(vehicleType => {
+                  const deliveryType = DELIVERY_TYPES.find(item => item.vehicleType === vehicleType);
+                  const selected = newStopForm.requiredVehicleType === vehicleType;
+                  return (
+                    <button
+                      key={deliveryType.vehicleType}
+                      type="button"
+                      onClick={() => selectDeliveryType(vehicleType)}
+                      aria-pressed={selected}
+                      aria-label={`${deliveryType.label} delivery`}
+                      className={`customer-booking-vehicle-card ${selected ? 'is-selected' : ''}`}
+                    >
+                      <span className="customer-booking-vehicle-icon">
+                        {deliveryType.image ? (
+                          <img
+                            src={deliveryType.image}
+                            alt=""
+                            aria-hidden="true"
+                            className="customer-booking-vehicle-image"
+                            draggable="false"
+                          />
+                        ) : (
+                          <deliveryType.Icon
+                            vehicleType={vehicleType}
+                            className="h-[74px] w-[100px]"
+                            style={{ color: deliveryType.color }}
+                          />
+                        )}
+                      </span>
+                      <span className="customer-booking-vehicle-label">{deliveryType.label}</span>
+                      <span className="customer-booking-vehicle-description">{deliveryType.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </main>
+            <footer className="customer-route-entry-footer">
+              <button
+                type="button"
+                onClick={continueDropLagRideSelection}
+                disabled={!newStopForm.requiredVehicleType}
+                className="customer-route-search-button"
+              >
+                Continue
+              </button>
+            </footer>
+          </section>
+        ) : (
         <div
           className="customer-booking-home"
           role="dialog"
@@ -6779,6 +7530,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           </main>
 
         </div>
+        )
       )}
 
       {showAddStopModal && (
@@ -6786,24 +7538,46 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           <header className="customer-route-entry-header">
             <button
               type="button"
-              onClick={() => setShowAddStopModal(false)}
-              aria-label="Close route entry"
+              onClick={() => {
+                setShowAddStopModal(false);
+                if (isDropLagSendFlow) setShowSendReceiveModal(true);
+              }}
+              aria-label={isDropLagSendFlow ? 'Back to send or receive' : 'Close route entry'}
               className="customer-route-close"
             >
               <X className="h-5 w-5" aria-hidden="true" />
             </button>
             <h2>Route</h2>
-            <button
-              type="button"
-              onClick={() => {
-                setShowAddStopModal(false);
-                setShowDeliveryTypePicker(true);
-              }}
-              className="customer-route-type"
-              aria-label={`Change delivery type${selectedDeliveryType ? `, currently ${selectedDeliveryType.label}` : ''}`}
-            >
-              {selectedDeliveryType?.label || 'Delivery'}
-            </button>
+            <div className="customer-route-header-actions">
+              {isDropLagSendFlow ? (
+                <span className="customer-route-type">
+                  {dropLagDeliveryMode === 'SEND' ? 'Send' : 'Receive'}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddStopModal(false);
+                    setShowDeliveryTypePicker(true);
+                  }}
+                  className="customer-route-type"
+                  aria-label={`Change delivery type${selectedDeliveryType ? `, currently ${selectedDeliveryType.label}` : ''}`}
+                >
+                  {selectedDeliveryType?.label || 'Delivery'}
+                </button>
+              )}
+              {isDropLagSendFlow && (
+                <button
+                  type="button"
+                  onClick={returnToAdminOverview}
+                  className="customer-route-home"
+                  aria-label="Return to overview"
+                  title="Return to overview"
+                >
+                  <Home className="h-5 w-5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </header>
 
           <div className="customer-route-entry-scroll">
@@ -6831,7 +7605,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                       setRouteOrigins(previous => ({ ...previous, [currentUser.id]: pickupAddress }));
                       setRouteOriginCoordinates(previous => ({ ...previous, [currentUser.id]: location }));
                     }}
-                    placeholder="Pickup location"
+                    placeholder={dropLagDeliveryMode === 'RECEIVE' ? 'Pickup address' : 'Pickup location'}
                     inputClassName="customer-route-address-input"
                     proximity={{ lat: currentLocationPoint?.lat, lng: currentLocationPoint?.lng }}
                   />
@@ -6922,43 +7696,45 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
               </section>
             )}
 
-            <section className="customer-route-contact-list" aria-label="Delivery contact details">
-              {deliveryAddresses.map((destination, index) => (
-                <div className="customer-route-contact-card" key={destination.id}>
-                  {deliveryAddresses.length > 1 && <h3>Delivery {index + 1} contact</h3>}
-                  <div className="customer-route-contact-fields">
-                    <div>
-                      <label htmlFor={`business-delivery-phone-${destination.id}`}>
-                        Phone number <span>(required)</span>
-                      </label>
-                      <input
-                        id={`business-delivery-phone-${destination.id}`}
-                        type="tel"
-                        autoComplete="tel"
-                        value={destination.receiverPhone}
-                        onChange={event => updateDeliveryProfile(destination.id, 'receiverPhone', event.target.value)}
-                        placeholder="e.g. +234 801 234 5678"
-                        className="customer-route-contact-input"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`business-delivery-email-${destination.id}`}>
-                        Email <span>(optional)</span>
-                      </label>
-                      <input
-                        id={`business-delivery-email-${destination.id}`}
-                        type="email"
-                        autoComplete="email"
-                        value={destination.receiverEmail || ''}
-                        onChange={event => updateDeliveryProfile(destination.id, 'receiverEmail', event.target.value)}
-                        placeholder="recipient@example.com"
-                        className="customer-route-contact-input"
-                      />
+            {!isDropLagSendFlow && (
+              <section className="customer-route-contact-list" aria-label="Delivery contact details">
+                {deliveryAddresses.map((destination, index) => (
+                  <div className="customer-route-contact-card" key={destination.id}>
+                    {deliveryAddresses.length > 1 && <h3>Delivery {index + 1} contact</h3>}
+                    <div className="customer-route-contact-fields">
+                      <div>
+                        <label htmlFor={`business-delivery-phone-${destination.id}`}>
+                          Phone number <span>(required)</span>
+                        </label>
+                        <input
+                          id={`business-delivery-phone-${destination.id}`}
+                          type="tel"
+                          autoComplete="tel"
+                          value={destination.receiverPhone}
+                          onChange={event => updateDeliveryProfile(destination.id, 'receiverPhone', event.target.value)}
+                          placeholder="e.g. +234 801 234 5678"
+                          className="customer-route-contact-input"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor={`business-delivery-email-${destination.id}`}>
+                          Email <span>(optional)</span>
+                        </label>
+                        <input
+                          id={`business-delivery-email-${destination.id}`}
+                          type="email"
+                          autoComplete="email"
+                          value={destination.receiverEmail || ''}
+                          onChange={event => updateDeliveryProfile(destination.id, 'receiverEmail', event.target.value)}
+                          placeholder="recipient@example.com"
+                          className="customer-route-contact-input"
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </section>
+                ))}
+              </section>
+            )}
 
             {deliveryOfferError && (
               <p role="alert" className="customer-route-error customer-route-submit-error">
@@ -6970,11 +7746,13 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           <footer className="customer-route-entry-footer">
             <button
               type="button"
-              onClick={() => createDeliveryStop(true)}
+              onClick={() => isDropLagSendFlow ? continueDropLagRoute() : createDeliveryStop(true)}
               disabled={creatingDelivery}
               className="customer-route-search-button"
             >
-              {creatingDelivery ? 'Searching for riders…' : 'Search for riders'}
+              {creatingDelivery
+                ? 'Searching for riders…'
+                : isDropLagSendFlow ? 'Continue' : 'Search for riders'}
             </button>
           </footer>
         </section>

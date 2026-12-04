@@ -4240,6 +4240,37 @@ app.patch('/api/dispatch/notifications/:id/read', requireUser, async (request, r
   }
 });
 
+app.delete('/api/dispatch/notifications', requireUser, async (request, response) => {
+  if (!request.dispatchSchemaReady) return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+  try {
+    const { rowCount } = await databaseRequestClient.query(
+      'DELETE FROM dispatch_notifications WHERE recipient_id = $1',
+      [request.user.id]
+    );
+    response.setHeader('Cache-Control', 'private, no-store');
+    return response.json({ ok: true, deletedCount: rowCount });
+  } catch (error) {
+    console.error('Could not clear dispatch notifications:', error);
+    return response.status(503).json({ error: 'Notifications could not be cleared.' });
+  }
+});
+
+app.delete('/api/dispatch/notifications/:id', requireUser, async (request, response) => {
+  if (!request.dispatchSchemaReady) return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+  try {
+    const { rowCount } = await databaseRequestClient.query(`
+      DELETE FROM dispatch_notifications
+      WHERE notification_id::text = $1 AND recipient_id = $2
+    `, [request.params.id, request.user.id]);
+    if (!rowCount) return response.status(404).json({ error: 'Notification not found.' });
+    response.setHeader('Cache-Control', 'private, no-store');
+    return response.json({ ok: true });
+  } catch (error) {
+    console.error('Could not clear dispatch notification:', error);
+    return response.status(503).json({ error: 'Notification could not be cleared.' });
+  }
+});
+
 app.get('/api/super-admin/drivers/:id/messages', requireUser, requireSuperAdmin, async (request, response) => {
   if (!request.driverMessagesReady) return response.status(503).json({ error: 'Rider messaging is unavailable.' });
   const driver = store.users.find(user =>

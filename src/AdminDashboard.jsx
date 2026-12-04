@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   Bell,
   Building2,
   CheckCircle2,
   ChevronLeft,
   ChevronDown,
   CircleHelp,
+  Eye,
   ExternalLink,
   LayoutDashboard,
   MapPin,
@@ -16,6 +18,7 @@ import {
   Radio,
   Route,
   Search,
+  Settings,
   Truck,
   Users,
   X
@@ -493,6 +496,79 @@ function PlaceholderPage({ page, stops, onNavigate }) {
   );
 }
 
+function ProfileSettingsPage({ currentUser, onNavigate }) {
+  const initials = String(currentUser.name || 'Admin')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(part => part[0])
+    .join('')
+    .toUpperCase();
+  const navigation = [
+    { page: 'ANALYTICS', label: 'Fleet analytics', icon: BarChart3 },
+    { page: 'OVERVIEW', label: 'View overview', icon: Eye },
+    { page: 'SETTINGS', label: 'Profile settings', icon: Settings }
+  ];
+
+  return (
+    <section className="admin-profile-settings" aria-labelledby="admin-profile-settings-title">
+      <header className="admin-profile-settings-header">
+        <button
+          type="button"
+          className="admin-history-back-icon"
+          onClick={() => onNavigate('OVERVIEW')}
+          aria-label="Back to overview"
+        >
+          <ChevronLeft size={20} aria-hidden="true" />
+        </button>
+        <div className="admin-profile-settings-title">
+          <span>ACCOUNT</span>
+          <h2 id="admin-profile-settings-title">Profile settings</h2>
+        </div>
+        <nav className="admin-profile-settings-navigation" aria-label="Profile navigation">
+          {navigation.map(({ page: targetPage, label, icon: Icon }) => (
+            <button
+              key={targetPage}
+              type="button"
+              onClick={() => onNavigate(targetPage)}
+              aria-label={label}
+              aria-current={targetPage === 'SETTINGS' ? 'page' : undefined}
+              title={label}
+            >
+              <Icon size={19} aria-hidden="true" />
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <article className="admin-profile-settings-card">
+        <div className="admin-profile-settings-avatar" aria-hidden="true">{initials}</div>
+        <div className="admin-profile-settings-identity">
+          <h3>{currentUser.name || 'Administrator'}</h3>
+          <p>{currentUser.email || 'Email not provided'}</p>
+        </div>
+        <span className="admin-profile-settings-role">Administrator</span>
+      </article>
+
+      <section className="admin-profile-settings-details" aria-label="Account details">
+        {currentUser.orgName && (
+          <div>
+            <span>Fleet / organization</span>
+            <strong>{currentUser.orgName}</strong>
+          </div>
+        )}
+        <div>
+          <span>Account</span>
+          <strong>{currentUser.email || currentUser.name || 'Administrator'}</strong>
+        </div>
+        <div>
+          <span>Access</span>
+          <strong>Administrator</strong>
+        </div>
+      </section>
+    </section>
+  );
+}
+
 function OverviewSummary({ stops, activeDrivers, onNavigate, onStartDelivery }) {
   const completed = stops.filter(isDelivered).length;
   const failed = stops.filter(isFailed).length;
@@ -606,8 +682,14 @@ export default function AdminDashboard({
   activeRider,
   onRememberRide,
   onStopUpdate,
+  notificationDeliveryId,
+  onNotificationNavigationComplete,
 }) {
-  const [selectedDelivery, setSelectedDelivery] = useState(null);
+  const [selectedDeliveryOverride, setSelectedDelivery] = useState(null);
+  const notificationSelectedDelivery = page === 'DELIVERIES' && notificationDeliveryId
+    ? stops.find(item => String(item.id) === String(notificationDeliveryId)) || null
+    : null;
+  const selectedDelivery = notificationSelectedDelivery || selectedDeliveryOverride;
   const [historicalRiderId, setHistoricalRiderId] = useState('');
   const [linkingHistoricalRider, setLinkingHistoricalRider] = useState(false);
   const [historicalRiderLinkError, setHistoricalRiderLinkError] = useState('');
@@ -697,6 +779,10 @@ export default function AdminDashboard({
     setSelectedRiderId('');
     onNavigate(view);
   };
+  const closeSelectedDelivery = () => {
+    setSelectedDelivery(null);
+    if (notificationDeliveryId) onNotificationNavigationComplete?.('');
+  };
   const returnFromTracking = () => {
     restoreRiderOnReturnRef.current = trackingReturn.riderId
       ? { page: trackingReturn.page, riderId: trackingReturn.riderId }
@@ -709,6 +795,11 @@ export default function AdminDashboard({
     setSelectedRiderId(restore?.page === page ? restore.riderId : '');
     setSelectedDelivery(null);
   }, [page]);
+  useEffect(() => {
+    if (page !== 'DELIVERIES' && notificationDeliveryId) {
+      onNotificationNavigationComplete?.('');
+    }
+  }, [page, notificationDeliveryId, onNotificationNavigationComplete]);
   const overview = page === 'OVERVIEW';
   const isFullMap = page === 'LIVE_TRACKING';
   const showHistory = page === 'DELIVERIES';
@@ -947,6 +1038,10 @@ export default function AdminDashboard({
             </section>
           )}
         </div>
+      ) : page === 'SETTINGS' ? (
+        <div className="admin-page-content">
+          <ProfileSettingsPage currentUser={currentUser} onNavigate={navigate} />
+        </div>
       ) : page === 'ROUTES' ? (
         <section className="admin-panel admin-placeholder-panel">
           <span className="admin-placeholder-icon"><Route size={22} /></span>
@@ -1010,12 +1105,12 @@ export default function AdminDashboard({
 
       {selectedDelivery && (
         <div className="admin-dialog-backdrop" role="presentation" onMouseDown={event => {
-          if (event.target === event.currentTarget) setSelectedDelivery(null);
+          if (event.target === event.currentTarget) closeSelectedDelivery();
         }}>
           <section className="admin-delivery-dialog" role="dialog" aria-modal="true" aria-labelledby="delivery-details-title">
             <div className="admin-dialog-heading">
               <div><span>Delivery details</span><h2 id="delivery-details-title">{selectedDelivery.trackingId || selectedDelivery.id}</h2></div>
-              <button type="button" className="admin-icon-button" onClick={() => setSelectedDelivery(null)} aria-label="Close details"><X size={18} /></button>
+              <button type="button" className="admin-icon-button" onClick={closeSelectedDelivery} aria-label="Close details"><X size={18} /></button>
             </div>
             <dl>
               <div><dt>Customer</dt><dd>{selectedDelivery.customerName || '—'}</dd></div>
@@ -1102,7 +1197,7 @@ export default function AdminDashboard({
                   className="admin-primary-button"
                   onClick={() => {
                     const driverId = selectedDelivery.assignedDriverId;
-                    setSelectedDelivery(null);
+                    closeSelectedDelivery();
                     onTrackDriver(driverId, selectedDelivery.id);
                   }}
                 >
@@ -1116,7 +1211,7 @@ export default function AdminDashboard({
                   type="button"
                   className="admin-primary-button"
                   onClick={() => {
-                    setSelectedDelivery(null);
+                    closeSelectedDelivery();
                     openRiderProfile(selectedDeliveryDriver);
                   }}
                 >
