@@ -146,6 +146,46 @@ describe('server route registration', () => {
     }
   });
 
+  it('rejects invalid optional receiver email addresses on new deliveries', async () => {
+    const route = (app.router?.stack || []).find(layer =>
+      layer.route?.path === '/api/stops' && layer.route.methods.put
+    )?.route;
+    assert.ok(route, 'PUT /api/stops should be registered');
+    const handler = route.stack[route.stack.length - 1].handle;
+    let statusCode = 200;
+    let result;
+
+    await handler(
+      {
+        body: {
+          stops: [{
+            id: 'invalid-receiver-email-stop',
+            name: 'Recipient',
+            address: 'Destination',
+            status: 'PENDING',
+            receiverPhone: '+2348012345678',
+            receiverEmail: 'not-an-email'
+          }]
+        },
+        user: { id: 'receiver-email-admin', role: 'ADMIN' },
+        deliveryVerificationReady: true
+      },
+      {
+        status(code) {
+          statusCode = code;
+          return this;
+        },
+        json(value) {
+          result = value;
+          return this;
+        }
+      }
+    );
+
+    assert.equal(statusCode, 400);
+    assert.match(result.error, /valid receiver email address/);
+  });
+
   it('limits direct rider conversations to the active business owner and rider', () => {
     const admin = { id: 'f89d68dd-21da-43a8-88fc-1b9dd437ce7f', role: 'ADMIN', status: 'ACTIVE' };
     const driver = {

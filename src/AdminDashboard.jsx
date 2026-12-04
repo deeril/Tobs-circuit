@@ -493,7 +493,7 @@ function PlaceholderPage({ page, stops, onNavigate }) {
   );
 }
 
-function OverviewSummary({ stops, activeDrivers, onNavigate }) {
+function OverviewSummary({ stops, activeDrivers, onNavigate, onStartDelivery }) {
   const completed = stops.filter(isDelivered).length;
   const failed = stops.filter(isFailed).length;
   const metrics = [
@@ -511,7 +511,7 @@ function OverviewSummary({ stops, activeDrivers, onNavigate }) {
           <h2 id="admin-overview-title">Your operations at a glance</h2>
           <p>Delivery progress and rider activity across your fleet.</p>
         </div>
-        <button type="button" className="admin-overview-primary-action" onClick={() => onNavigate('ROUTES')}>
+        <button type="button" className="admin-overview-primary-action" onClick={onStartDelivery}>
           <Plus size={17} aria-hidden="true" />
           <span>Plan a delivery</span>
         </button>
@@ -600,6 +600,7 @@ export default function AdminDashboard({
   search,
   onSearchChange,
   onNavigate,
+  onStartDelivery,
   onOpenMenu,
   onTrackDriver,
   activeRider,
@@ -961,6 +962,7 @@ export default function AdminDashboard({
                 stops={stops}
                 activeDrivers={activeDrivers}
                 onNavigate={navigate}
+                onStartDelivery={onStartDelivery}
               />
               <RecentRidesPanel
                 stops={stops}

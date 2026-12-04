@@ -5556,6 +5556,9 @@ app.put('/api/stops', requireUser, async (request, response) => {
     const receiverPhone = newAdminStop
       ? normalizeRecipientPhone(stop.receiverPhone)
       : stop.receiverPhone;
+    const receiverEmail = newAdminStop
+      ? cleanText(stop.receiverEmail, 254).toLowerCase()
+      : '';
     if (newAdminStop && !request.deliveryVerificationReady) {
       return response.status(503).json({
         error: 'Delivery verification is unavailable until its database migration has been applied.'
@@ -5564,6 +5567,11 @@ app.put('/api/stops', requireUser, async (request, response) => {
     if (newAdminStop && !receiverPhone) {
       return response.status(400).json({
         error: 'Enter a valid receiver phone number for every new delivery.'
+      });
+    }
+    if (newAdminStop && receiverEmail && !validEmail(receiverEmail)) {
+      return response.status(400).json({
+        error: 'Enter a valid receiver email address or leave it blank.'
       });
     }
     const requiredVehicleType = cleanText(
@@ -5591,7 +5599,7 @@ app.put('/api/stops', requireUser, async (request, response) => {
     );
     const sanitizedStop = {
       ...stop,
-      ...(newAdminStop ? { receiverPhone } : {}),
+      ...(newAdminStop ? { receiverPhone, receiverEmail } : {}),
       deliveryVerificationRequired: previousStop?.deliveryVerificationRequired === true || newAdminStop,
       ...(newAdminStop ? { deliveryVerificationCodeLength: 4 } : {}),
       requiredVehicleType: requiredVehicleType || null,

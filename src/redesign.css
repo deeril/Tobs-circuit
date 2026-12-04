@@ -960,7 +960,8 @@ textarea {
   }
 
   #root .app-shell.is-route-planner .admin-dashboard-sidebar.is-mobile-open .admin-sidebar-nav button[aria-current="page"] {
-    background: #171915;
+    background: #f3edf9;
+    color: #6f35b5;
     color: #fff;
   }
 
@@ -1830,10 +1831,12 @@ textarea {
     width: min(84vw, 330px);
     flex-direction: column;
     gap: 5px;
+    overflow-y: auto;
     padding: max(18px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom));
     border-radius: 0 24px 24px 0;
     background: #fff;
     box-shadow: 12px 0 32px rgb(0 0 0 / 18%);
+    overscroll-behavior: contain;
   }
 
   .mobile-dispatch-menu-heading {
@@ -1861,6 +1864,69 @@ textarea {
     white-space: nowrap;
   }
 
+  .mobile-dispatch-menu-profile {
+    display: flex;
+    min-height: 60px;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid #e8e2f2;
+    border-radius: 14px;
+    background: #fff;
+    color: #25232a;
+    text-align: left;
+  }
+
+  .mobile-dispatch-menu-avatar {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    flex: 0 0 auto;
+    place-items: center;
+    border-radius: 50%;
+    background: #f3edf9;
+    color: #6f35b5;
+    font-size: 11px;
+    font-weight: 850;
+  }
+
+  .mobile-dispatch-menu-profile > span:nth-child(2),
+  .mobile-dispatch-menu-driver-card > span:nth-child(2) {
+    display: grid;
+    min-width: 0;
+    flex: 1;
+    gap: 3px;
+  }
+
+  .mobile-dispatch-menu-profile strong,
+  .mobile-dispatch-menu-profile small,
+  .mobile-dispatch-menu-driver-card strong,
+  .mobile-dispatch-menu-driver-card small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-dispatch-menu-profile strong,
+  .mobile-dispatch-menu-driver-card strong {
+    font-size: 11px;
+    font-weight: 800;
+  }
+
+  .mobile-dispatch-menu-profile small,
+  .mobile-dispatch-menu-driver-card small {
+    color: #77717d;
+    font-size: 9px;
+    font-weight: 600;
+  }
+
+  .mobile-dispatch-menu-profile > svg {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+    color: #6f35b5;
+  }
+
   .mobile-dispatch-menu > button {
     display: flex;
     min-height: 44px;
@@ -1885,6 +1951,36 @@ textarea {
     width: 17px;
     height: 17px;
     flex: 0 0 auto;
+  }
+
+  .mobile-dispatch-menu-driver-card {
+    display: flex;
+    min-height: 66px;
+    align-items: center;
+    gap: 9px;
+    margin-top: auto;
+    padding: 9px 10px;
+    border: 1px solid #e8e2f2;
+    border-radius: 14px;
+    background: #fff;
+    color: #25232a;
+    text-align: left;
+  }
+
+  .mobile-dispatch-menu-driver-icon {
+    display: grid;
+    width: 34px;
+    height: 34px;
+    flex: 0 0 auto;
+    place-items: center;
+    border-radius: 10px;
+    background: #f3edf9;
+    color: #6f35b5;
+  }
+
+  .mobile-dispatch-menu-driver-icon svg {
+    width: 17px;
+    height: 17px;
   }
 }
 

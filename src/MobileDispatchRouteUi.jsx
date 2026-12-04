@@ -95,6 +95,12 @@ export default function MobileDispatchRouteUi({
       : activeDriver?.isAvailable
         ? 'Available'
         : 'Offline';
+  const userInitials = String(currentUser.name || 'Admin')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(part => part[0])
+    .join('')
+    .toUpperCase();
   const primaryNavigation = [
     { id: 'OVERVIEW', label: 'Overview', icon: LayoutDashboard },
     { id: 'DELIVERIES', label: 'History', icon: Package },
@@ -347,12 +353,28 @@ export default function MobileDispatchRouteUi({
             <div className="mobile-dispatch-menu-heading">
               <div>
                 <strong>DropLag</strong>
-                <small>{currentUser.name} · {currentUser.orgName || 'Fleet'}</small>
+                <small>{currentUser.orgName || 'Fleet workspace'}</small>
               </div>
               <button type="button" aria-label="Close navigation" onClick={onCloseMenu}>
                 <X aria-hidden="true" />
               </button>
             </div>
+            <button
+              type="button"
+              className="mobile-dispatch-menu-profile"
+              aria-label={`Open profile for ${currentUser.name || 'administrator'}`}
+              onClick={() => {
+                onCloseMenu();
+                onToggleProfileMenu();
+              }}
+            >
+              <span className="mobile-dispatch-menu-avatar">{userInitials}</span>
+              <span>
+                <strong>{currentUser.name || 'Administrator'}</strong>
+                <small>{currentUser.email || 'Administrator account'}</small>
+              </span>
+              <ExternalLink aria-hidden="true" />
+            </button>
             {navItems.map(({ id, label, icon: Icon }) => (
               <button
                 type="button"
@@ -364,6 +386,23 @@ export default function MobileDispatchRouteUi({
                 <span>{label}</span>
               </button>
             ))}
+            <button
+              type="button"
+              className="mobile-dispatch-menu-driver-card"
+              aria-label="Choose a rider"
+              onClick={() => {
+                onCloseMenu();
+                setDriverPickerOpen(true);
+              }}
+            >
+              <span className="mobile-dispatch-menu-driver-icon"><Truck aria-hidden="true" /></span>
+              <span>
+                <strong>{activeDriver?.name || 'Select a rider'}</strong>
+                <small>
+                  {routeMetrics.totalKm} km · {routeMetrics.hours}h {routeMetrics.mins}m · {routeMetrics.completed}/{routeMetrics.total} delivered
+                </small>
+              </span>
+            </button>
           </nav>
         </div>
       )}

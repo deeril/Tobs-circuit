@@ -115,6 +115,7 @@ const createDeliveryAddressDraft = () => ({
   id: `l_${crypto.randomUUID()}`,
   name: '',
   receiverPhone: '',
+  receiverEmail: '',
   address: '',
   lat: null,
   lng: null
@@ -730,7 +731,7 @@ function RoutePlannerApp() {
   useEffect(() => {
     localStorage.setItem(ORG_LOGOS_STORAGE_KEY, JSON.stringify(orgLogoStore));
   }, [orgLogoStore]);
-  const [activeAdminView, setActiveAdminView] = useState('ROUTES');
+  const [activeAdminView, setActiveAdminView] = useState('OVERVIEW');
 const [registerForm, setRegisterForm] = useState(() => ({
   name: '',
   email: '',
@@ -767,7 +768,7 @@ const [authError, setAuthError] = useState('');
       try {
         const { user } = await apiRequest('/api/auth/session');
         if (!cancelled) {
-          if (user.role === 'ADMIN') setActiveAdminView('ROUTES');
+          if (user.role === 'ADMIN') setActiveAdminView('OVERVIEW');
           setCurrentUser(user);
         }
       } catch (error) {
@@ -1129,7 +1130,7 @@ const [authError, setAuthError] = useState('');
   }, []);
 
   // Modals
-  const [showDeliveryTypePicker, setShowDeliveryTypePicker] = useState(true);
+  const [showDeliveryTypePicker, setShowDeliveryTypePicker] = useState(false);
   const [showAddStopModal, setShowAddStopModal] = useState(false);
   const [showDeliveryMap, setShowDeliveryMap] = useState(false);
   const [deliveryBookingStep, setDeliveryBookingStep] = useState('RIDE');
@@ -1802,7 +1803,7 @@ const [authError, setAuthError] = useState('');
     setStops(createPreviewStops());
     setRouteDataReady(true);
     setActiveDriverId(PREVIEW_DRIVERS[0].id);
-    setActiveAdminView('ROUTES');
+    setActiveAdminView('OVERVIEW');
     setShowPasswordHelp(false);
     setShowAddStopModal(false);
     setShowDeliveryMap(false);
@@ -1810,7 +1811,7 @@ const [authError, setAuthError] = useState('');
     setDeliveryBookingStopId('');
     setDeliveryBookingStep('RIDE');
     setSelectedBookingRiderId('');
-    setShowDeliveryTypePicker(role === 'ADMIN');
+    setShowDeliveryTypePicker(false);
     setCurrentUser(role === 'ADMIN' ? PREVIEW_ADMIN : PREVIEW_DRIVERS[0]);
   };
 
@@ -1844,7 +1845,10 @@ const [authError, setAuthError] = useState('');
         method: 'POST',
         body: JSON.stringify({ ...loginForm, remember: rememberLogin })
       });
-      if (user.role === 'ADMIN') setActiveAdminView('ROUTES');
+      if (user.role === 'ADMIN') {
+        setActiveAdminView('OVERVIEW');
+        setShowDeliveryTypePicker(false);
+      }
       if (user.role === 'DRIVER') setShowDeliveryTypePicker(false);
       setCurrentUser(user);
       setAuthError('');
@@ -1897,7 +1901,8 @@ const [authError, setAuthError] = useState('');
       });
       const { user } = registrationResponse;
       if (user.role === 'ADMIN') {
-        setActiveAdminView('ROUTES');
+        setActiveAdminView('OVERVIEW');
+        setShowDeliveryTypePicker(false);
         setCurrentUser(user);
       } else {
         setDriverApplicationForm(previous => ({
@@ -2673,8 +2678,15 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       setDeliveryOfferError('Enter a pickup address and complete every delivery address.');
       return;
     }
-    if (destinations.some(destination => !destination.receiverPhone)) {
+    if (destinations.some(destination => !destination.receiverPhone.trim())) {
       setDeliveryOfferError('Enter a recipient phone number for every delivery address so each recipient has a unique code to share.');
+      return;
+    }
+    if (destinations.some(destination =>
+      String(destination.receiverEmail || '').trim()
+      && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(destination.receiverEmail || '').trim())
+    )) {
+      setDeliveryOfferError('Enter a valid recipient email address or leave it blank.');
       return;
     }
     if (findRider && (
@@ -2713,6 +2725,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
       id: destination.id,
       name: destination.name.trim() || destination.address,
       receiverPhone: destination.receiverPhone.trim(),
+      receiverEmail: String(destination.receiverEmail || '').trim(),
       pickupAddress,
       pickupLat: newStopForm.pickupLat,
       pickupLng: newStopForm.pickupLng,
@@ -4550,6 +4563,27 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
         </div>
 
         {currentUser.role === 'ADMIN' && (
+          <button
+            type="button"
+            className="admin-sidebar-profile"
+            aria-expanded={profileMenuOpen}
+            aria-label={`Open profile for ${currentUser.name || 'administrator'}`}
+            onClick={() => {
+              setMobileSidebarOpen(false);
+              setProfileMenuOpen(open => !open);
+            }}
+          >
+            <span className="admin-sidebar-profile-avatar" aria-hidden="true">
+              {String(currentUser.name || 'Admin').split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}
+            </span>
+            <span className="admin-sidebar-profile-copy">
+              <strong>{currentUser.name || 'Administrator'}</strong>
+              <small>{currentUser.email || currentUser.orgName || 'Administrator account'}</small>
+            </span>
+          </button>
+        )}
+
+        {currentUser.role === 'ADMIN' && (
           <nav className="admin-sidebar-nav" aria-label="Admin navigation">
             {ADMIN_NAV_ITEMS.map(({ id, label, icon: Icon }) => (
               <button
@@ -5601,6 +5635,7 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
           profileMenu={profileMenu}
           search={dashboardSearchQuery}
           onSearchChange={setDashboardSearchQuery}
+          onStartDelivery={openAddStopModal}
           onTrackDriver={(driverId, stopId) => {
             selectDriverToTrack(driverId);
             setSelectedStopId(stopId || null);
@@ -6778,82 +6813,54 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
 
             <div className="space-y-3">
               <div>
-                <label className="mb-1 block font-semibold text-slate-400">Pickup Address</label>
-                <div className="flex min-w-0 items-stretch gap-2">
-                  <AddressAutocomplete
-                    value={newStopForm.pickupAddress}
-                    onChange={pickupAddress => {
-                      setPickupLocationError('');
-                      setNewStopForm(previous => ({
+                <label className="mb-1 block font-semibold text-slate-400">Pickup location</label>
+                <button
+                  type="button"
+                  onClick={useCurrentLocationForPickup}
+                  disabled={pickupLocationLoading}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 text-xs font-bold text-violet-800 disabled:cursor-wait disabled:opacity-60"
+                >
+                  <Target className="h-4 w-4" aria-hidden="true" />
+                  <span>{pickupLocationLoading ? 'Getting your location…' : 'Use my current location'}</span>
+                </button>
+                {newStopForm.pickupAddress.trim() && (
+                  <p className="mt-1.5 break-words text-[10px] text-slate-300">
+                    {newStopForm.pickupAddress}
+                  </p>
+                )}
+                {pickupLocationError && (
+                  <>
+                    <p role="alert" className="mt-1 text-[10px] font-semibold text-rose-300">
+                      {pickupLocationError}
+                    </p>
+                    <AddressAutocomplete
+                      value={newStopForm.pickupAddress}
+                      onChange={pickupAddress => setNewStopForm(previous => ({
                         ...previous,
                         pickupAddress,
                         pickupLat: null,
                         pickupLng: null
-                      }));
-                    }}
-                    onSelect={(pickupAddress, location) => {
-                      setPickupLocationError('');
-                      setNewStopForm(previous => ({ ...previous, pickupAddress, pickupLat: location.lat, pickupLng: location.lng }));
-                      setRouteOrigins(previous => ({ ...previous, [currentUser.id]: pickupAddress }));
-                      setRouteOriginCoordinates(previous => ({ ...previous, [currentUser.id]: location }));
-                    }}
-                    placeholder="Search and select the package pickup location"
-                    inputClassName="w-full rounded-xl border border-slate-800 bg-slate-950 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                    proximity={{ lat: currentLocationPoint?.lat, lng: currentLocationPoint?.lng }}
-                  />
-                  <button
-                    type="button"
-                    onClick={useCurrentLocationForPickup}
-                    disabled={pickupLocationLoading}
-                    className="flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 text-[10px] font-bold text-blue-800 disabled:cursor-wait disabled:opacity-60 sm:text-xs"
-                  >
-                    <Target className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{pickupLocationLoading ? 'Locating…' : 'Use my location'}</span>
-                  </button>
-                </div>
-                {pickupLocationError && (
-                  <p role="alert" className="mt-1 text-[10px] font-semibold text-rose-600">
-                    {pickupLocationError}
-                  </p>
+                      }))}
+                      onSelect={(pickupAddress, location) => {
+                        setPickupLocationError('');
+                        setNewStopForm(previous => ({
+                          ...previous,
+                          pickupAddress,
+                          pickupLat: location.lat,
+                          pickupLng: location.lng
+                        }));
+                        setRouteOrigins(previous => ({ ...previous, [currentUser.id]: pickupAddress }));
+                        setRouteOriginCoordinates(previous => ({ ...previous, [currentUser.id]: location }));
+                      }}
+                      placeholder="Search for a pickup address instead"
+                      inputClassName="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
+                      proximity={{ lat: currentLocationPoint?.lat, lng: currentLocationPoint?.lng }}
+                    />
+                  </>
                 )}
               </div>
 
               <section className="space-y-3 rounded-xl border border-slate-700 bg-slate-950 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="font-semibold text-slate-300">
-                    Address profile {deliveryAddresses.length} of {MAX_DELIVERY_ADDRESSES}
-                  </h4>
-                </div>
-                <div>
-                  <label htmlFor={`business-delivery-recipient-${activeDeliveryAddress.id}`} className="mb-1 block font-semibold text-slate-400">
-                    Receiver Name
-                  </label>
-                  <input
-                    id={`business-delivery-recipient-${activeDeliveryAddress.id}`}
-                    type="text"
-                    value={activeDeliveryAddress.name}
-                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'name', event.target.value)}
-                    placeholder="e.g. Jane Doe"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor={`business-delivery-phone-${activeDeliveryAddress.id}`} className="mb-1 block font-semibold text-slate-400">
-                    Receiver Phone Number <span className="text-rose-300">(required)</span>
-                  </label>
-                  <input
-                    id={`business-delivery-phone-${activeDeliveryAddress.id}`}
-                    type="tel"
-                    autoComplete="tel"
-                    value={activeDeliveryAddress.receiverPhone}
-                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'receiverPhone', event.target.value)}
-                    placeholder="e.g. +234 801 234 5678"
-                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  />
-                  <p className="mt-1 text-[9px] text-slate-500">
-                    A unique delivery code is generated after saving. Share it privately with the recipient.
-                  </p>
-                </div>
                 <div>
                   <label
                     htmlFor={`business-delivery-destination-${activeDeliveryAddress.id}`}
@@ -6870,11 +6877,42 @@ className="profile-menu fixed right-2 top-16 z-[99999] flex max-h-[calc(100dvh-5
                     }
                     proximity={{ lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }}
                     placeholder="Search and select a delivery address"
-                    inputClassName="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-emerald-500 focus:outline-none"
+                    inputClassName="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`business-delivery-phone-${activeDeliveryAddress.id}`} className="mb-1 block font-semibold text-slate-400">
+                    Receiver Phone Number <span className="text-rose-300">(required)</span>
+                  </label>
+                  <input
+                    id={`business-delivery-phone-${activeDeliveryAddress.id}`}
+                    type="tel"
+                    autoComplete="tel"
+                    value={activeDeliveryAddress.receiverPhone}
+                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'receiverPhone', event.target.value)}
+                    placeholder="e.g. +234 801 234 5678"
+                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
                   />
                   <p className="mt-1 text-[9px] text-slate-500">
-                    Select a suggestion to save its map location. Add another profile from the route confirmation screen.
+                    A unique delivery code is generated after saving. Share it privately with the recipient.
                   </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor={`business-delivery-email-${activeDeliveryAddress.id}`}
+                    className="mb-1 block font-semibold text-slate-400"
+                  >
+                    Email <span className="text-slate-500">(optional)</span>
+                  </label>
+                  <input
+                    id={`business-delivery-email-${activeDeliveryAddress.id}`}
+                    type="email"
+                    autoComplete="email"
+                    value={activeDeliveryAddress.receiverEmail || ''}
+                    onChange={event => updateDeliveryProfile(activeDeliveryAddress.id, 'receiverEmail', event.target.value)}
+                    placeholder="recipient@example.com"
+                    className="w-full rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-slate-200 focus:border-violet-500 focus:outline-none"
+                  />
                 </div>
               </section>
 
