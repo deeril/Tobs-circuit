@@ -572,8 +572,8 @@
 }
 
 .platform-tone-green .platform-metric-icon { background: #ecfdf5; color: #059669; }
-.platform-tone-amber .platform-metric-icon { background: #fffbeb; color: #d97706; }
-.platform-tone-violet .platform-metric-icon { background: #f5f3ff; color: #7c3aed; }
+.platform-tone-amber .platform-metric-icon { background: #fbf2e7; color: var(--tc-business); }
+.platform-tone-violet .platform-metric-icon { background: var(--tc-brand-soft); color: var(--tc-business); }
 .platform-tone-cyan .platform-metric-icon { background: #ecfeff; color: #0891b2; }
 .platform-tone-red .platform-metric-icon { background: #fef2f2; color: #dc2626; }
 

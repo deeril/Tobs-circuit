@@ -1,15 +1,16 @@
 :root {
-  --tc-ink: #111;
-  --tc-muted: #717171;
-  --tc-line: #e7e7e7;
+  --tc-ink: #312c51;
+  --tc-muted: #69647d;
+  --tc-line: #e5e1e9;
   --tc-paper: #fff;
-  --tc-canvas: #f5f5f5;
-  --tc-business: #176bff;
-  --tc-driver: #00a88f;
-  --tc-super-admin: #7546e8;
-  --tc-tracking: #f29b26;
+  --tc-canvas: #f7f6f3;
+  --tc-business: #48426d;
+  --tc-driver: #48426d;
+  --tc-super-admin: #312c51;
+  --tc-tracking: #f0c38e;
+  --tc-accent-coral: #f1aa9b;
   --tc-brand: var(--tc-business);
-  --tc-brand-soft: #edf4ff;
+  --tc-brand-soft: #f1eff5;
 }
 
 button,
@@ -31,7 +32,7 @@ textarea {
   min-height: 100svh;
   overflow: auto;
   background:
-    radial-gradient(ellipse at 50% 0%, rgb(111 53 181 / 7%), transparent 48%),
+    radial-gradient(ellipse at 50% 0%, rgb(72 66 109 / 7%), transparent 48%),
     var(--tc-canvas) !important;
   color: var(--tc-ink);
   padding: clamp(16px, 4vw, 36px);
@@ -385,7 +386,7 @@ textarea {
   min-height: 100svh;
   padding: 20px;
   background:
-    radial-gradient(ellipse at 50% 0%, rgb(111 53 181 / 7%), transparent 48%),
+    radial-gradient(ellipse at 50% 0%, rgb(72 66 109 / 7%), transparent 48%),
     var(--tc-canvas);
 }
 
@@ -960,8 +961,7 @@ textarea {
   }
 
   #root .app-shell.is-route-planner .admin-dashboard-sidebar.is-mobile-open .admin-sidebar-nav button[aria-current="page"] {
-    background: #f3edf9;
-    color: #6f35b5;
+    background: var(--tc-business);
     color: #fff;
   }
 
@@ -1172,8 +1172,8 @@ textarea {
   }
 
   .mobile-dispatch-status-dot.is-live {
-    background: #6f35b5;
-    box-shadow: 0 0 0 3px rgb(111 53 181 / 18%);
+    background: var(--tc-business);
+    box-shadow: 0 0 0 3px rgb(72 66 109 / 18%);
   }
 
   .mobile-dispatch-driver-name {
@@ -1187,7 +1187,7 @@ textarea {
 
   .mobile-dispatch-speed {
     flex: 0 0 auto;
-    color: #c65e1a;
+    color: var(--tc-business);
     font: 700 10px/1 Inter, 'Segoe UI', sans-serif;
   }
 
@@ -1200,7 +1200,7 @@ textarea {
 
   .mobile-dispatch-profile {
     border-color: #e5e7eb;
-    color: #6f35b5;
+    color: var(--tc-business);
     font-size: 11px;
     font-weight: 900;
   }
@@ -1535,7 +1535,7 @@ textarea {
     flex: 0 0 auto;
     align-items: center;
     gap: 6px;
-    color: #6f35b5;
+    color: var(--tc-business);
   }
 
   .mobile-dispatch-stop-meta small {
@@ -1566,7 +1566,7 @@ textarea {
   .mobile-dispatch-empty-stops > svg {
     width: 22px;
     height: 22px;
-    color: #6f35b5;
+    color: var(--tc-business);
   }
 
   .mobile-dispatch-empty-stops p {
@@ -1576,7 +1576,7 @@ textarea {
   .mobile-dispatch-empty-stops button {
     border: 0;
     background: transparent;
-    color: #6f35b5;
+    color: var(--tc-business);
     font-size: 11px;
     font-weight: 800;
   }
@@ -1598,10 +1598,10 @@ textarea {
     padding: 8px 15px;
     border: 0;
     border-radius: 999px;
-    background: #6f35b5;
+    background: var(--tc-business);
     color: #fff;
     text-align: left;
-    box-shadow: 0 5px 16px rgb(111 53 181 / 22%);
+    box-shadow: 0 5px 16px rgb(72 66 109 / 22%);
   }
 
   .mobile-dispatch-next-stop > svg {
@@ -1798,8 +1798,8 @@ textarea {
   }
 
   .mobile-dispatch-bottom-nav button[aria-current="page"] {
-    background: #f3edf9;
-    color: #6f35b5;
+    background: var(--tc-brand-soft);
+    color: var(--tc-business);
   }
 
   .mobile-dispatch-bottom-nav button svg {
@@ -1884,8 +1884,8 @@ textarea {
     flex: 0 0 auto;
     place-items: center;
     border-radius: 50%;
-    background: #f3edf9;
-    color: #6f35b5;
+    background: var(--tc-brand-soft);
+    color: var(--tc-business);
     font-size: 11px;
     font-weight: 850;
   }
@@ -1924,7 +1924,7 @@ textarea {
     width: 15px;
     height: 15px;
     flex: 0 0 auto;
-    color: #6f35b5;
+    color: var(--tc-business);
   }
 
   .mobile-dispatch-menu > button {
@@ -1943,7 +1943,7 @@ textarea {
   }
 
   .mobile-dispatch-menu > button[aria-current="page"] {
-    background: #6f35b5;
+    background: var(--tc-business);
     color: #fff;
   }
 
@@ -1974,8 +1974,8 @@ textarea {
     flex: 0 0 auto;
     place-items: center;
     border-radius: 10px;
-    background: #f3edf9;
-    color: #6f35b5;
+    background: var(--tc-brand-soft);
+    color: var(--tc-business);
   }
 
   .mobile-dispatch-menu-driver-icon svg {
@@ -2857,7 +2857,7 @@ textarea {
   grid-template-columns: minmax(0, 1fr) 40px;
   gap: 8px;
   padding: 8px 10px;
-  border: 2px solid #43886a;
+  border: 2px solid var(--tc-business);
   border-radius: 16px;
 }
 
@@ -2939,7 +2939,7 @@ textarea {
 
 .customer-route-action-button {
   border: 1px solid #e6e9e7;
-  color: #367957;
+  color: var(--tc-business);
 }
 
 .customer-route-recents {
@@ -3055,8 +3055,8 @@ textarea {
 }
 
 .customer-route-contact-input:focus {
-  border-color: #43886a;
-  box-shadow: 0 0 0 2px rgb(67 136 106 / 12%);
+  border-color: var(--tc-business);
+  box-shadow: 0 0 0 2px rgb(72 66 109 / 12%);
 }
 
 .customer-route-error {
@@ -3082,7 +3082,7 @@ textarea {
   align-items: center;
   justify-content: center;
   border-radius: 15px;
-  background: #2f7654;
+  background: var(--tc-business);
   color: #fff;
   font-size: 15px;
   font-weight: 800;
@@ -3140,7 +3140,7 @@ textarea {
 }
 
 .customer-send-receive-header > div > span {
-  color: #2f7654;
+  color: var(--tc-business);
   font-size: 11px;
   font-weight: 850;
   letter-spacing: 0.1em;
@@ -3202,8 +3202,8 @@ textarea {
 }
 
 .customer-send-receive-options > button:hover {
-  border-color: #9dc9b3;
-  background: #eaf3ee;
+  border-color: #d7d2e2;
+  background: var(--tc-brand-soft);
 }
 
 .customer-send-receive-options > button:active {
@@ -3280,10 +3280,10 @@ textarea {
 }
 
 .customer-flow-vehicle-picker .customer-booking-vehicle-card.is-selected {
-  outline: 2px solid #377c5d;
+  outline: 2px solid var(--tc-business);
   outline-offset: 2px;
-  background: #eaf3ee;
-  color: #245c43;
+  background: var(--tc-brand-soft);
+  color: var(--tc-ink);
 }
 
 .customer-route-header-actions {
@@ -3300,7 +3300,7 @@ textarea {
   flex: 0 0 auto;
   place-items: center;
   border-radius: 50%;
-  color: #367957;
+  color: var(--tc-business);
 }
 
 .customer-route-home:hover {
@@ -3340,13 +3340,13 @@ textarea {
 }
 
 .customer-send-review-heading > span {
-  color: #367957;
+  color: var(--tc-business);
   font-size: 11px;
   font-weight: 750;
 }
 
 .customer-send-review-heading > button {
-  color: #367957;
+  color: var(--tc-business);
   font-size: 13px;
   font-weight: 750;
 }
@@ -3461,7 +3461,7 @@ textarea {
 }
 
 .customer-send-review-input:focus {
-  outline: 2px solid #43886a;
+  outline: 2px solid var(--tc-business);
   outline-offset: 1px;
 }
 
@@ -3536,8 +3536,8 @@ textarea {
   flex: 0 0 auto;
   place-items: center;
   border-radius: 50%;
-  background: #e8f2ed;
-  color: #2f7654;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
   font-size: 18px;
   font-weight: 850;
 }
@@ -3587,7 +3587,7 @@ textarea {
   justify-content: center;
   gap: 8px;
   border-radius: 12px;
-  background: #2f7654;
+  background: var(--tc-business);
   color: #fff;
   font-size: 12px;
   font-weight: 800;
@@ -3756,7 +3756,7 @@ textarea {
 .customer-cancel-reason input {
   width: 22px;
   height: 22px;
-  accent-color: #377c5d;
+  accent-color: var(--tc-business);
 }
 
 .customer-cancel-reason > svg {
@@ -3800,7 +3800,7 @@ textarea {
 }
 
 .customer-cancel-done {
-  background: #2f7654;
+  background: var(--tc-business);
   color: #fff;
 }
 
@@ -3871,5 +3871,295 @@ textarea {
   .customer-cancel-dialog {
     padding-right: 18px;
     padding-left: 18px;
+  }
+}
+
+.delivery-booking-map-backdrop {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+  overflow: hidden;
+  background: #e8e4de;
+  pointer-events: none;
+}
+
+.delivery-booking-map-backdrop > div {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#root .app-shell,
+#root .tobs-admin-dashboard {
+  color: var(--tc-ink);
+  background-color: var(--tc-canvas) !important;
+}
+
+#root .admin-dashboard {
+  --dispatch-ink: var(--tc-ink);
+  --dispatch-muted: var(--tc-muted);
+  --dispatch-line: var(--tc-line);
+  --dispatch-canvas: var(--tc-canvas);
+}
+
+#root [class*="bg-violet-50"],
+#root [class*="bg-violet-100"],
+#root [class*="bg-violet-200"],
+#root [class*="bg-purple-50"],
+#root [class*="bg-purple-100"],
+#root [class*="bg-indigo-50"],
+#root [class*="bg-indigo-100"],
+#root [class*="bg-blue-50"],
+#root [class*="bg-blue-100"],
+#root [class*="bg-emerald-50"],
+#root [class*="bg-emerald-100"],
+#root [class*="bg-green-50"],
+#root [class*="bg-green-100"],
+#root [class*="bg-teal-50"],
+#root [class*="bg-teal-100"] {
+  background-color: var(--tc-brand-soft) !important;
+}
+
+#root [class*="bg-amber-50"],
+#root [class*="bg-amber-100"],
+#root [class*="bg-yellow-50"],
+#root [class*="bg-yellow-100"] {
+  background-color: #fbf2e7 !important;
+}
+
+#root [class*="bg-rose-50"],
+#root [class*="bg-rose-100"],
+#root [class*="bg-red-50"],
+#root [class*="bg-red-100"],
+#root [class*="bg-orange-50"],
+#root [class*="bg-orange-100"],
+#root [class*="bg-pink-50"],
+#root [class*="bg-pink-100"] {
+  background-color: #fbefec !important;
+}
+
+#root [class~="bg-violet-600"],
+#root [class~="bg-violet-700"],
+#root [class~="bg-violet-800"],
+#root [class~="bg-violet-900"],
+#root [class~="bg-purple-600"],
+#root [class~="bg-purple-700"],
+#root [class~="bg-purple-800"],
+#root [class~="bg-indigo-600"],
+#root [class~="bg-indigo-700"],
+#root [class~="bg-blue-600"],
+#root [class~="bg-blue-700"],
+#root [class~="bg-emerald-600"],
+#root [class~="bg-emerald-700"],
+#root [class~="bg-green-600"],
+#root [class~="bg-green-700"],
+#root [class~="bg-teal-600"],
+#root [class~="bg-teal-700"] {
+  background-color: var(--tc-business) !important;
+}
+
+#root [class~="bg-emerald-400"],
+#root [class~="bg-emerald-500"],
+#root [class~="bg-green-400"],
+#root [class~="bg-green-500"],
+#root [class~="bg-amber-400"],
+#root [class~="bg-amber-500"],
+#root [class~="bg-yellow-400"],
+#root [class~="bg-yellow-500"] {
+  background-color: var(--tc-tracking) !important;
+  color: var(--tc-ink) !important;
+}
+
+#root [class~="bg-rose-500"],
+#root [class~="bg-rose-600"],
+#root [class~="bg-red-500"],
+#root [class~="bg-red-600"],
+#root [class~="bg-orange-400"],
+#root [class~="bg-orange-500"],
+#root [class~="bg-pink-500"] {
+  background-color: var(--tc-accent-coral) !important;
+  color: var(--tc-ink) !important;
+}
+
+#root [class*="border-violet-"],
+#root [class*="border-purple-"],
+#root [class*="border-indigo-"],
+#root [class*="border-blue-"],
+#root [class*="border-emerald-"],
+#root [class*="border-green-"],
+#root [class*="border-teal-"] {
+  border-color: #d7d2e2 !important;
+}
+
+#root [class*="border-amber-"],
+#root [class*="border-yellow-"] {
+  border-color: #f0c38e !important;
+}
+
+#root [class*="border-rose-"],
+#root [class*="border-red-"],
+#root [class*="border-orange-"],
+#root [class*="border-pink-"] {
+  border-color: #f1aa9b !important;
+}
+
+#root [class*="text-"] {
+  color: var(--tc-muted) !important;
+}
+
+#root [class*="text-slate-950"],
+#root [class*="text-slate-900"],
+#root [class*="text-gray-900"],
+#root [class*="text-zinc-900"] {
+  color: var(--tc-ink) !important;
+}
+
+#root [class*="text-violet-"],
+#root [class*="text-purple-"],
+#root [class*="text-indigo-"],
+#root [class*="text-blue-"],
+#root [class*="text-emerald-"],
+#root [class*="text-green-"],
+#root [class*="text-teal-"],
+#root [class*="text-amber-"],
+#root [class*="text-yellow-"],
+#root [class*="text-rose-"],
+#root [class*="text-red-"],
+#root [class*="text-orange-"],
+#root [class*="text-pink-"] {
+  color: var(--tc-business) !important;
+}
+
+#root [class*="text-white"] {
+  color: #fff !important;
+}
+
+#root [class*="bg-amber-"][class*="text-white"],
+#root [class*="bg-yellow-"][class*="text-white"],
+#root [class*="bg-emerald-400"][class*="text-white"],
+#root [class*="bg-emerald-500"][class*="text-white"],
+#root [class*="bg-green-400"][class*="text-white"],
+#root [class*="bg-green-500"][class*="text-white"],
+#root [class*="bg-rose-"][class*="text-white"],
+#root [class*="bg-red-"][class*="text-white"],
+#root [class*="bg-orange-"][class*="text-white"],
+#root [class*="bg-pink-"][class*="text-white"] {
+  color: var(--tc-ink) !important;
+}
+
+#root [class*="bg-amber-"] [class*="text-white"],
+#root [class*="bg-yellow-"] [class*="text-white"],
+#root [class*="bg-emerald-400"] [class*="text-white"],
+#root [class*="bg-emerald-500"] [class*="text-white"],
+#root [class*="bg-green-400"] [class*="text-white"],
+#root [class*="bg-green-500"] [class*="text-white"],
+#root [class*="bg-rose-"] [class*="text-white"],
+#root [class*="bg-red-"] [class*="text-white"],
+#root [class*="bg-orange-"] [class*="text-white"],
+#root [class*="bg-pink-"] [class*="text-white"] {
+  color: var(--tc-ink) !important;
+}
+
+#root [class*="hover:bg-violet-"]:hover,
+#root [class*="hover:bg-purple-"]:hover,
+#root [class*="hover:bg-indigo-"]:hover,
+#root [class*="hover:bg-blue-"]:hover,
+#root [class*="hover:bg-emerald-"]:hover,
+#root [class*="hover:bg-green-"]:hover,
+#root [class*="hover:bg-teal-"]:hover {
+  background-color: var(--tc-super-admin) !important;
+}
+
+#root [class*="hover:bg-amber-"]:hover,
+#root [class*="hover:bg-yellow-"]:hover {
+  background-color: #e8b16f !important;
+}
+
+#root [class*="hover:bg-rose-"]:hover,
+#root [class*="hover:bg-red-"]:hover,
+#root [class*="hover:bg-orange-"]:hover,
+#root [class*="hover:bg-pink-"]:hover {
+  background-color: #e59686 !important;
+}
+
+#root .tobs-admin-dashboard .admin-topbar,
+#root .tobs-admin-dashboard .admin-stat-card,
+#root .tobs-admin-dashboard .admin-panel,
+#root .admin-profile-settings-card,
+#root .admin-profile-settings-details > div {
+  border-color: var(--tc-line);
+}
+
+#root .tobs-admin-dashboard .admin-overview-primary-action,
+#root .tobs-admin-dashboard .admin-primary-button,
+#root .admin-sidebar-nav button[aria-current="page"],
+#root .admin-mobile-nav button[aria-current="page"] {
+  background: var(--tc-business) !important;
+  color: #fff !important;
+}
+
+#root .tobs-admin-dashboard .admin-overview-primary-action:hover,
+#root .tobs-admin-dashboard .admin-primary-button:hover {
+  background: var(--tc-super-admin) !important;
+}
+
+#root .admin-profile-settings {
+  min-height: 100%;
+  color: var(--tc-ink);
+}
+
+#root .admin-page-content:has(> .admin-profile-settings) {
+  min-height: 0;
+}
+
+#root .admin-page-content:has(> .admin-profile-settings) > .admin-profile-settings {
+  flex: 1;
+}
+
+#root .admin-profile-settings-title h2,
+#root .admin-profile-settings-identity h3,
+#root .admin-profile-settings-details strong {
+  color: var(--tc-ink);
+}
+
+#root .admin-profile-settings-navigation button:hover,
+#root .admin-profile-settings-navigation button[aria-current="page"],
+#root .admin-profile-settings-avatar,
+#root .admin-profile-settings-role {
+  border-color: #d7d2e2;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
+}
+
+.customer-send-receive-header > div > span,
+.customer-send-review-heading > span {
+  color: var(--tc-business);
+}
+
+.customer-flow-vehicle-picker .customer-booking-vehicle-card.is-selected {
+  outline-color: var(--tc-business);
+  background: var(--tc-brand-soft);
+  color: var(--tc-ink);
+}
+
+.customer-matched-actions button,
+.customer-cancel-done,
+.customer-send-review-actions .customer-route-search-button {
+  background: var(--tc-business);
+}
+
+.customer-cancel-done:disabled {
+  background: #eeebf1;
+  color: var(--tc-muted);
+}
+
+.customer-cancel-reason input {
+  accent-color: var(--tc-business);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .delivery-booking-map-backdrop * {
+    animation: none !important;
   }
 }

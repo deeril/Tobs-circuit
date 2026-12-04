@@ -6123,6 +6123,25 @@ const [authError, setAuthError] = useState('');
       </>
       )}
 
+      {showDeliveryMap && isDropLagSendFlow && (
+        <div className="delivery-booking-map-backdrop" aria-hidden="true">
+          <FleetMap
+            center={mapCenter}
+            currentLocation={currentLocationPoint}
+            followDriverLocation={focusedDriverIsLive}
+            drivers={mapDisplayDrivers}
+            stops={mapVisibleStops}
+            now={clockNow}
+            selectedDriverId={activeDriverId}
+            selectedStopId={selectedStopId}
+            onDriverSelect={selectDriverToTrack}
+            onStopSelect={stopId => {
+              rememberRecentStop(stopId);
+              setSelectedStopId(stopId);
+            }}
+          />
+        </div>
+      )}
       {showDeliveryMap && (
         <section
           aria-labelledby="delivery-map-title"
@@ -7327,9 +7346,11 @@ const [authError, setAuthError] = useState('');
               <button type="button" onClick={() => startDropLagDelivery('SEND')}>
                 <span className="customer-send-receive-icon">
                   <img
-                    src="https://res.cloudinary.com/djfkcfltf/image/upload/v1796395047/Wings_of_Swift_Delivery_iltjmm.png"
+                    src="https://res.cloudinary.com/djfkcfltf/image/upload/c_limit,w_512,h_400,f_auto,q_auto:best/v1796395047/Wings_of_Swift_Delivery_iltjmm.png"
                     alt=""
                     aria-hidden="true"
+                    decoding="async"
+                    fetchPriority="high"
                   />
                 </span>
                 <strong>Send</strong>
@@ -7338,9 +7359,11 @@ const [authError, setAuthError] = useState('');
               <button type="button" onClick={() => startDropLagDelivery('RECEIVE')}>
                 <span className="customer-send-receive-icon">
                   <img
-                    src="https://res.cloudinary.com/djfkcfltf/image/upload/v1796395044/Hands_Presenting_a_Shipping_Box_a4sbsm.png"
+                    src="https://res.cloudinary.com/djfkcfltf/image/upload/c_limit,w_512,h_400,f_auto,q_auto:best/v1796395044/Hands_Presenting_a_Shipping_Box_a4sbsm.png"
                     alt=""
                     aria-hidden="true"
+                    decoding="async"
+                    fetchPriority="high"
                   />
                 </span>
                 <strong>Receive</strong>

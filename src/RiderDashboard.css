@@ -23,9 +23,9 @@
 }
 
 .rider-quick-actions button:hover {
-  border-color: #d7c6ea;
-  background: #fbf9fe;
-  color: #6f35b5;
+  border-color: #d7d2e2;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
 }
 
 .rider-quick-actions button > span {
@@ -64,8 +64,8 @@
 }
 
 .rider-mobile-nav button[aria-current="page"] {
-  background: #f3edf9;
-  color: #6f35b5;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
 }
 
 .rider-mobile-nav button span {

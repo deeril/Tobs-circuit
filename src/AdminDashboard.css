@@ -278,18 +278,18 @@
 }
 
 .tone-amber .admin-stat-icon {
-  background: #fffbeb;
-  color: #d97706;
+  background: #fbf2e7;
+  color: var(--tc-business);
 }
 
 .tone-green .admin-stat-icon {
-  background: #ecfdf5;
-  color: #059669;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
 }
 
 .tone-purple .admin-stat-icon {
-  background: #f5f3ff;
-  color: #7c3aed;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
 }
 
 .admin-stat-copy {
@@ -1664,8 +1664,8 @@
   flex: 0 0 auto;
   place-items: center;
   border-radius: 50%;
-  background: #f3edf9;
-  color: #6f35b5;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
   font-size: 11px;
   font-weight: 850;
 }
@@ -1752,9 +1752,9 @@
 
 .admin-profile-settings-navigation button:hover,
 .admin-profile-settings-navigation button[aria-current="page"] {
-  border-color: #d7c3ec;
-  background: #f5effb;
-  color: #6f35b5;
+  border-color: #d7d2e2;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
 }
 
 .admin-profile-settings-card {
@@ -1776,8 +1776,8 @@
   flex: 0 0 auto;
   place-items: center;
   border-radius: 50%;
-  background: #f3edf9;
-  color: #6f35b5;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
   font-size: 20px;
   font-weight: 850;
 }
@@ -1810,8 +1810,8 @@
   flex: 0 0 auto;
   padding: 7px 10px;
   border-radius: 999px;
-  background: #f3edf9;
-  color: #6f35b5;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
   font-size: 10px;
   font-weight: 800;
 }
@@ -1916,9 +1916,9 @@
 }
 
 .admin-sidebar-nav button[aria-current="page"] {
-  background: #f3edf9;
-  color: #6f35b5;
-  box-shadow: inset 3px 0 #6f35b5;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
+  box-shadow: inset 3px 0 var(--tc-business);
 }
 
 .admin-sidebar-nav button > svg {
@@ -2210,8 +2210,8 @@
   }
 
   #root .app-shell.admin-dashboard.is-route-planner > .admin-dashboard-sidebar.is-mobile-open .admin-sidebar-nav button[aria-current="page"] {
-    background: #f3edf9;
-    color: #6f35b5;
+    background: var(--tc-brand-soft);
+    color: var(--tc-business);
     color: #fff;
   }
 
@@ -2474,11 +2474,11 @@
   display: grid;
   gap: 16px;
   min-width: 0;
-  border: 1px solid #e8e2f2;
+  border: 1px solid var(--tc-line);
   border-radius: 16px;
-  background: linear-gradient(135deg, #fff 0%, #fbf9fe 100%);
+  background: linear-gradient(135deg, #fff 0%, var(--tc-brand-soft) 100%);
   padding: 20px;
-  box-shadow: 0 5px 18px rgb(61 37 96 / 5%);
+  box-shadow: 0 5px 18px rgb(49 44 81 / 5%);
 }
 
 .admin-overview-heading {
@@ -2493,7 +2493,7 @@
 }
 
 .admin-overview-heading > div > span {
-  color: #6f35b5;
+  color: var(--tc-business);
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.13em;
@@ -2522,7 +2522,7 @@
   gap: 7px;
   border: 0;
   border-radius: 10px;
-  background: #6f35b5;
+  background: var(--tc-business);
   color: #fff;
   cursor: pointer;
   font: inherit;
@@ -2533,7 +2533,7 @@
 }
 
 .admin-overview-primary-action:hover {
-  background: #572795;
+  background: var(--tc-super-admin);
 }
 
 .admin-overview-primary-action:active {
@@ -2565,8 +2565,8 @@
 
 .admin-overview-metric:hover {
   transform: translateY(-1px);
-  border-color: #d7c6ea;
-  box-shadow: 0 4px 12px rgb(61 37 96 / 7%);
+  border-color: #d7d2e2;
+  box-shadow: 0 4px 12px rgb(49 44 81 / 7%);
 }
 
 .admin-overview-metric-icon {
@@ -2579,13 +2579,13 @@
 }
 
 .admin-overview-metric-icon.tone-violet {
-  background: #f1eafa;
-  color: #6f35b5;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
 }
 
 .admin-overview-metric-icon.tone-orange {
-  background: #fff1e6;
-  color: #c65e1a;
+  background: #fbf2e7;
+  color: var(--tc-business);
 }
 
 .admin-overview-metric-icon.tone-slate {
@@ -2631,10 +2631,10 @@
   min-height: 40px;
   align-items: center;
   gap: 8px;
-  border: 1px solid #eeeaf3;
+  border: 1px solid var(--tc-line);
   border-radius: 10px;
   background: #fff;
-  color: #55416c;
+  color: var(--tc-ink);
   cursor: pointer;
   font: inherit;
   font-size: 10px;
@@ -2644,9 +2644,9 @@
 }
 
 .admin-overview-shortcuts button:hover {
-  border-color: #d7c6ea;
-  background: #fbf9fe;
-  color: #6f35b5;
+  border-color: #d7d2e2;
+  background: var(--tc-brand-soft);
+  color: var(--tc-business);
 }
 
 .admin-overview-shortcuts button > span {
@@ -2767,8 +2767,8 @@
   }
 
   .admin-mobile-nav button[aria-current="page"] {
-    background: #f3edf9;
-    color: #6f35b5;
+    background: var(--tc-brand-soft);
+    color: var(--tc-business);
   }
 
   .admin-mobile-nav button span {
