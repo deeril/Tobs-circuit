@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  playNotificationSound,
+  startCallRingingTone,
+  unlockNotificationAudio
+} from '../src/notification-sounds.js';
+
+test('notification preview schedules audible tones on a running audio context', () => {
+  const frequencies = [];
+  const gainLevels = [];
+  const audioContext = {
+    state: 'running',
+    currentTime: 1,
+    destination: {},
+    createOscillator() {
+      return {
+        frequency: { set value(value) { frequencies.push(value); } },
+        connect() {},
+        start() {},
+        stop() {}
+      };
+    },
+    createGain() {
+      return {
+        gain: {
+          setValueAtTime() {},
+          linearRampToValueAtTime(value) { gainLevels.push(value); },
+          exponentialRampToValueAtTime() {}
+        },
+        connect() {}
+      };
+    }
+  };
+
+  playNotificationSound(audioContext, 'bell');
+
+  assert.deepEqual(frequencies, [1046, 1318]);
+  assert.deepEqual(gainLevels, [0.72, 0.72]);
+});
+
+test('outgoing call ringback repeats until its cleanup function is called', () => {
+  const previousWindow = globalThis.window;
+  const frequencies = [];
+  const oscillatorStops = [];
+  const clearedIntervals = [];
+  let intervalCallback;
+  let intervalDelay;
+  globalThis.window = {
+    setInterval(callback, delay) {
+      intervalCallback = callback;
+      intervalDelay = delay;
+      return 23;
+    },
+    clearInterval(id) {
+      clearedIntervals.push(id);
+    }
+  };
+  const audioContext = {
+    state: 'running',
+    currentTime: 1,
+    destination: {},
+    createOscillator() {
+      return {
+        frequency: { set value(value) { frequencies.push(value); } },
+        connect() {},
+        start() {},
+        stop(time) { oscillatorStops.push(time); }
+      };
+    },
+    createGain() {
+      return {
+        gain: {
+          setValueAtTime() {},
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {}
+        },
+        connect() {}
+      };
+    }
+  };
+
+  try {
+    const stopRinging = startCallRingingTone(audioContext);
+    assert.deepEqual(frequencies, [440, 480]);
+    assert.equal(intervalDelay, 3_000);
+
+    intervalCallback();
+    assert.deepEqual(frequencies, [440, 480, 440, 480]);
+
+    stopRinging();
+    stopRinging();
+    assert.deepEqual(clearedIntervals, [23]);
+    assert.equal(oscillatorStops.length, 8);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test('notification audio unlock resumes a suspended context from a user action', async () => {
+  const previousWindow = globalThis.window;
+  let resumeCount = 0;
+  globalThis.window = {
+    AudioContext: class {
+      state = 'suspended';
+
+      async resume() {
+        resumeCount += 1;
+        this.state = 'running';
+      }
+    }
+  };
+  const audioRef = { current: null };
+
+  try {
+    const audioContext = await unlockNotificationAudio(audioRef);
+    assert.equal(audioContext.state, 'running');
+    assert.equal(resumeCount, 1);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});

@@ -144,6 +144,11 @@ describe('dispatch PostgreSQL integration', () => {
       'utf8'
     );
     await pool.query(batchMigration);
+    const multipleAssignmentsMigration = readFileSync(
+      new URL('../migrations/20261206_01_allow_multiple_active_rider_assignments.sql', import.meta.url),
+      'utf8'
+    );
+    await pool.query(multipleAssignmentsMigration);
     const { rows: migratedAssignments } = await pool.query(
       'SELECT rider_id FROM delivery_assignments WHERE delivery_id = $1 AND status = $2',
       [legacyDeliveryId, 'ACTIVE']
@@ -154,7 +159,7 @@ describe('dispatch PostgreSQL integration', () => {
     await pool.query('UPDATE tobs_app_state SET state = $1::jsonb WHERE id = 1', [JSON.stringify({ stops: [] })]);
   });
 
-  it('supports five active assignments in one batch while retaining the single-offer rider guard', { skip: !enabled }, async () => {
+  it('supports up to five active assignments across grouped and separate offers', { skip: !enabled }, async () => {
     const businessId = randomUUID();
     const riderId = randomUUID();
     const batchOfferId = randomUUID();
@@ -201,11 +206,17 @@ describe('dispatch PostgreSQL integration', () => {
         (assignment_id, delivery_id, rider_id, business_id, status)
       VALUES ($1, $2, $3, $4, 'ACTIVE')
     `, [randomUUID(), firstUnbatchedDelivery, guardedRiderId, businessId]);
-    await assert.rejects(pool.query(`
+    await pool.query(`
       INSERT INTO delivery_assignments
         (assignment_id, delivery_id, rider_id, business_id, status)
       VALUES ($1, $2, $3, $4, 'ACTIVE')
-    `, [randomUUID(), secondUnbatchedDelivery, guardedRiderId, businessId]), /delivery_one_active_assignment_per_rider_idx/);
+    `, [randomUUID(), secondUnbatchedDelivery, guardedRiderId, businessId]);
+    const { rows: separateAssignments } = await pool.query(`
+      SELECT COUNT(*)::integer AS count
+      FROM delivery_assignments
+      WHERE rider_id = $1 AND status = 'ACTIVE' AND batch_offer_id IS NULL
+    `, [guardedRiderId]);
+    assert.equal(separateAssignments[0].count, 2);
   });
 
   it('persists route sequence and route geometry in the shared application state', { skip: !enabled }, async () => {
@@ -518,8 +529,9 @@ describe('dispatch PostgreSQL integration', () => {
     assert.deepEqual(await visibleForBusiness(businessIds[2]), []);
   });
 
-  it('matches only approved online drivers with fresh GPS regardless of business membership', { skip: !enabled }, async () => {
+  it('finds available riders already on eligible routes and enforces cross-business consent', { skip: !enabled }, async () => {
     const businessId = randomUUID();
+    const otherBusinessId = randomUUID();
     const riderIds = {
       public: randomUUID(),
       stale: randomUUID(),
@@ -578,13 +590,45 @@ describe('dispatch PostgreSQL integration', () => {
     `, [randomUUID(), assignedDeliveryId, riderIds.assigned, businessId]);
 
     const { rows } = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true
+      6.8, 3.8, 6.5244, 3.3792, true, true, businessId
     ]);
-    assert.deepEqual(rows.map(row => row.rider_id), [riderIds.public]);
+    assert.deepEqual(new Set(rows.map(row => row.rider_id)), new Set([riderIds.public, riderIds.assigned]));
     assert.equal(rows[0].name, 'Unlinked public rider');
     assert.equal(rows[0].zone, 'Ikeja');
+    assert.equal(rows.find(row => row.rider_id === riderIds.assigned).active_delivery_count, 1);
+    const withoutCrossBusinessConsent = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
+      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId
+    ]);
+    assert.deepEqual(withoutCrossBusinessConsent.rows.map(row => row.rider_id), [riderIds.public]);
+    await pool.query(`
+      UPDATE rider_dispatch_profiles
+      SET accepts_cross_business_batches = TRUE
+      WHERE rider_id = $1
+    `, [riderIds.assigned]);
+    await pool.query(`
+      INSERT INTO dispatch_business_batch_preferences (business_id, allows_cross_business_batch)
+      VALUES ($1, TRUE), ($2, TRUE)
+      ON CONFLICT (business_id) DO UPDATE
+      SET allows_cross_business_batch = EXCLUDED.allows_cross_business_batch
+    `, [businessId, otherBusinessId]);
+    const withCrossBusinessConsent = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
+      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId
+    ]);
+    assert.deepEqual(
+      new Set(withCrossBusinessConsent.rows.map(row => row.rider_id)),
+      new Set([riderIds.public, riderIds.assigned])
+    );
+    await pool.query(`
+      UPDATE dispatch_business_batch_preferences
+      SET allows_cross_business_batch = FALSE
+      WHERE business_id = $1
+    `, [businessId]);
+    const withBusinessConsentDisabled = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
+      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId
+    ]);
+    assert.deepEqual(withBusinessConsentDisabled.rows.map(row => row.rider_id), [riderIds.public]);
     const outsideBothSearchPoints = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.9, 3.9, true, true
+      6.8, 3.8, 6.9, 3.9, true, true, businessId
     ]);
     assert.deepEqual(outsideBothSearchPoints.rows, []);
     await pool.query(

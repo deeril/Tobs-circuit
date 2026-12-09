@@ -1,4 +1,5 @@
 const LOCATION_FRESHNESS_MS = 90_000;
+const CURRENT_LOCATION_ZOOM = 16;
 
 export function isValidMapLocation(lat, lng) {
   return Number.isFinite(lat) && lat >= -90 && lat <= 90
@@ -25,6 +26,10 @@ export function getLocalMapZoom({ latitude = 0, width = 768, height = 1024 } = {
       / (512 * visibleDiameterKm)
   );
   return Math.max(0, Math.min(20, zoom));
+}
+
+export function getCurrentLocationZoom(currentZoom) {
+  return Math.max(Number.isFinite(currentZoom) ? currentZoom : 0, CURRENT_LOCATION_ZOOM);
 }
 
 export function getRiderMarkerState(driver, activeRiderIds, now) {

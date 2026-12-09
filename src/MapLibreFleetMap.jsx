@@ -10,6 +10,7 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { distanceToRouteKm } from './dispatch-geo.js';
 import {
+  getCurrentLocationZoom,
   getLocalMapZoom,
   getRiderMarkerInitial,
   getRiderMarkerState,
@@ -120,7 +121,8 @@ export default function MapLibreFleetMap({
   const [usingRoadRoutes, setUsingRoadRoutes] = useState(true);
   const [routeSummaries, setRouteSummaries] = useState([]);
   const [mapError, setMapError] = useState('');
-  const [followEnabled, setFollowEnabled] = useState(Boolean(followDriverLocation));
+  const [followPreference, setFollowPreference] = useState(null);
+  const followEnabled = followPreference ?? true;
 
   useEffect(() => {
     requestCallbacksRef.current = { onReadyChange, onDriverSelect, onStopSelect };
@@ -129,10 +131,6 @@ export default function MapLibreFleetMap({
   useEffect(() => {
     routeInputsRef.current = { drivers, now, stops, selectedDriverId, currentLocation };
   }, [currentLocation, drivers, now, selectedDriverId, stops]);
-
-  useEffect(() => {
-    setFollowEnabled(Boolean(followDriverLocation));
-  }, [followDriverLocation]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -175,7 +173,7 @@ export default function MapLibreFleetMap({
       const handleUserMapGesture = event => {
         if (!event.originalEvent) return;
         manualMapViewRef.current = true;
-        setFollowEnabled(false);
+        setFollowPreference(false);
       };
       map.on('dragstart', handleUserMapGesture);
       map.on('zoomstart', handleUserMapGesture);
@@ -247,7 +245,7 @@ export default function MapLibreFleetMap({
     const map = mapRef.current;
     if (!map || !mapLoaded || !isValidMapLocation(centerLat, centerLng)) return;
     if (followDriverLocation) {
-      if (followEnabled) {
+      if (followEnabled && !selectedStopId) {
         const rider = drivers.find(driver => driver.id === selectedDriverId)
           || drivers.find(driver => isValidMapLocation(driver.lat, driver.lng));
         const point = isValidMapLocation(currentLocation?.lat, currentLocation?.lng)
@@ -255,21 +253,35 @@ export default function MapLibreFleetMap({
           : rider && isValidMapLocation(rider.lat, rider.lng)
             ? [rider.lng, rider.lat]
             : null;
-        if (point) map.easeTo({ center: point, duration: 750 });
+        if (point) {
+          map.easeTo({
+            center: point,
+            zoom: getCurrentLocationZoom(map.getZoom()),
+            duration: 750
+          });
+        }
       }
       return;
     }
+    if (selectedStopId) return;
     if (manualMapViewRef.current) return;
+    if (isValidMapLocation(currentLocation?.lat, currentLocation?.lng)) {
+      map.easeTo({
+        center: [currentLocation.lng, currentLocation.lat],
+        zoom: getCurrentLocationZoom(map.getZoom()),
+        duration: 450
+      });
+      return;
+    }
     map.setCenter([centerLng, centerLat]);
   }, [
     centerLat, centerLng, currentLocation, drivers, followDriverLocation,
-    followEnabled, mapLoaded, selectedDriverId
+    followEnabled, mapLoaded, selectedDriverId, selectedStopId
   ]);
 
   useEffect(() => {
     if (!selectedStopId) return;
     if (!isValidMapLocation(selectedStopLat, selectedStopLng)) return;
-    setFollowEnabled(false);
     mapRef.current?.easeTo({
       center: [selectedStopLng, selectedStopLat],
       zoom: Math.max(mapRef.current.getZoom(), 14),
@@ -285,7 +297,17 @@ export default function MapLibreFleetMap({
       lastCandidateFitKeyRef.current = '';
       return;
     }
+    if (selectedStopId && isValidMapLocation(selectedStopLat, selectedStopLng)) {
+      lastActiveRideFitKeyRef.current = '';
+      lastCandidateFitKeyRef.current = '';
+      return;
+    }
     if (manualMapViewRef.current) return;
+    if (isValidMapLocation(currentLocation?.lat, currentLocation?.lng)) {
+      lastActiveRideFitKeyRef.current = '';
+      lastCandidateFitKeyRef.current = '';
+      return;
+    }
     const selectedRouteStops = selectedDriverId
       ? stops.filter(stop => stop.assignedDriverId === selectedDriverId)
       : [];
@@ -379,7 +401,7 @@ export default function MapLibreFleetMap({
     map.fitBounds(bounds, { padding: 72, maxZoom: 12, duration: 450 });
   }, [
     currentLocation, drivers, followDriverLocation, mapLoaded, mobileBottomSheetVisible,
-    selectedDriverId, stops
+    selectedDriverId, selectedStopId, selectedStopLat, selectedStopLng, stops
   ]);
 
   useEffect(() => {
@@ -711,6 +733,8 @@ export default function MapLibreFleetMap({
     };
   }, [apiBaseUrl, mapLoaded]);
 
+  const isFollowing = Boolean(followDriverLocation && followEnabled && !selectedStopId);
+
   return (
     <div className="maplibre-fleet-map absolute inset-0">
       <div ref={containerRef} className="h-full w-full" />
@@ -720,19 +744,40 @@ export default function MapLibreFleetMap({
         </p>
       )}
       <div className="absolute right-3 top-3 z-10 flex flex-wrap justify-end gap-2">
+        {isValidMapLocation(currentLocation?.lat, currentLocation?.lng) && (
+          <button
+            type="button"
+            aria-label="Center map on current location"
+            onClick={() => {
+              const map = mapRef.current;
+              if (!map) return;
+              manualMapViewRef.current = false;
+              if (followDriverLocation) setFollowPreference(true);
+              map.easeTo({
+                center: [currentLocation.lng, currentLocation.lat],
+                zoom: getCurrentLocationZoom(map.getZoom()),
+                duration: 450
+              });
+            }}
+            className="rounded-lg border border-slate-300 bg-white/95 px-2.5 py-1.5 text-[10px] font-bold text-slate-800 shadow"
+            title="Center and zoom on your current location"
+          >
+            My location
+          </button>
+        )}
         <button
           type="button"
           disabled={!followDriverLocation}
-          aria-pressed={followEnabled}
-          onClick={() => setFollowEnabled(value => {
-            const nextValue = !value;
+          aria-pressed={isFollowing}
+          onClick={() => {
+            const nextValue = !isFollowing;
+            setFollowPreference(nextValue);
             if (nextValue) manualMapViewRef.current = false;
-            return nextValue;
-          })}
+          }}
           className="rounded-lg border border-slate-300 bg-white/95 px-2.5 py-1.5 text-[10px] font-bold text-slate-800 shadow disabled:cursor-not-allowed disabled:opacity-70"
           title={followDriverLocation ? 'Toggle automatic rider following' : 'Follow mode is available while fresh rider GPS is being shared'}
         >
-          {followDriverLocation && followEnabled ? 'Following rider' : 'Follow rider'}
+          {isFollowing ? 'Following rider' : 'Follow rider'}
         </button>
         <span
           role="status"

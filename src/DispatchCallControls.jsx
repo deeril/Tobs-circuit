@@ -1,16 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Phone, PhoneOff, Mic, MicOff } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronLeft, Expand, Mic, MicOff, Minimize2, Phone, PhoneOff } from 'lucide-react';
+import brandLogo from './assets/droplag-logo.png';
+import { startCallRingingTone, unlockNotificationAudio } from './notification-sounds.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 
 function callStatusLabel(status) {
   return String(status || '').toLowerCase().replaceAll('_', ' ');
 }
 
+function formatCallDuration(totalSeconds) {
+  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
+  const seconds = (totalSeconds % 60).toString().padStart(2, '0');
+  return `${minutes}:${seconds}`;
+}
+
 export default function DispatchCallControls({
   deliveryId,
   supportThreadId,
   currentUserId,
-  request
+  request,
+  contactName = 'DropLag contact',
+  compactLauncher = false
 }) {
   const [calls, setCalls] = useState([]);
   const [incomingCall, setIncomingCall] = useState(null);
@@ -19,19 +30,84 @@ export default function DispatchCallControls({
   const [error, setError] = useState('');
   const [muted, setMuted] = useState(false);
   const [socketConnected, setSocketConnected] = useState(false);
+  const [callScreenOpen, setCallScreenOpen] = useState(false);
+  const [callMinimized, setCallMinimized] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [callContactName, setCallContactName] = useState(contactName);
+  const activeCallId = activeCall?.call_id;
   const socketRef = useRef(null);
   const requestRef = useRef(request);
   const peerRef = useRef(null);
   const streamRef = useRef(null);
   const remoteAudioRef = useRef(null);
+  const ringbackAudioRef = useRef(null);
+  const ringbackStopRef = useRef(null);
+  const ringbackRequestedRef = useRef(false);
   const activeCallRef = useRef(null);
   const incomingCallRef = useRef(null);
   const iceServersRef = useRef([]);
   const pendingSignalsRef = useRef([]);
+  const callStartedAtRef = useRef(null);
+  const swipeTrackRef = useRef(null);
+  const swipeThumbRef = useRef(null);
+  const swipeDragRef = useRef({ dragging: false, startX: 0, offsetX: 0 });
 
   useEffect(() => {
     requestRef.current = request;
   }, [request]);
+
+  const stopRingingTone = useCallback(() => {
+    ringbackRequestedRef.current = false;
+    ringbackStopRef.current?.();
+    ringbackStopRef.current = null;
+    const audioContext = ringbackAudioRef.current;
+    if (audioContext && audioContext.state !== 'closed') {
+      audioContext.close().catch(closeError => {
+        console.warn('Could not close the call ringback audio context:', closeError);
+      });
+    }
+  }, []);
+
+  const startRingingTone = useCallback(async () => {
+    ringbackRequestedRef.current = true;
+    try {
+      const audioContext = await unlockNotificationAudio(ringbackAudioRef);
+      if (!ringbackRequestedRef.current) return;
+      ringbackStopRef.current?.();
+      ringbackStopRef.current = startCallRingingTone(audioContext);
+    } catch (ringbackError) {
+      stopRingingTone();
+      console.warn('Could not play the outgoing call ringback tone:', ringbackError);
+    }
+  }, [stopRingingTone]);
+
+  useEffect(() => {
+    if (!callScreenOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const handleKeyDown = event => {
+      if (event.key !== 'Escape') return;
+      if (activeCallRef.current || incomingCallRef.current) {
+        setCallScreenOpen(false);
+        setCallMinimized(true);
+      } else {
+        setCallScreenOpen(false);
+      }
+    };
+    document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [callScreenOpen]);
+
+  useEffect(() => {
+    if (!activeCallId || !callStartedAtRef.current) return undefined;
+    const timerId = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - callStartedAtRef.current) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [activeCallId, status]);
 
   const conversationQuery = deliveryId
     ? `deliveryId=${encodeURIComponent(deliveryId)}`
@@ -51,8 +127,17 @@ export default function DispatchCallControls({
 
   const setCurrentCall = useCallback(call => {
     activeCallRef.current = call;
+    if (!call) {
+      stopRingingTone();
+      callStartedAtRef.current = null;
+      setElapsedSeconds(0);
+      setCallMinimized(false);
+      setCallScreenOpen(false);
+    } else if (call.status && call.status !== 'RINGING') {
+      stopRingingTone();
+    }
     setActiveCall(call);
-  }, []);
+  }, [stopRingingTone]);
 
   const sendSignal = useCallback((callId, type, data) => new Promise((resolve, reject) => {
     const socket = socketRef.current;
@@ -121,15 +206,21 @@ export default function DispatchCallControls({
     };
     peer.onconnectionstatechange = () => {
       if (['failed', 'closed'].includes(peer.connectionState)) {
+        stopRingingTone();
         setStatus(peer.connectionState === 'failed' ? 'Call connection failed' : '');
       } else if (peer.connectionState === 'connected') {
+        stopRingingTone();
+        if (!callStartedAtRef.current) {
+          callStartedAtRef.current = Date.now();
+          setElapsedSeconds(0);
+        }
         setStatus('Connected');
       }
     };
     const queuedSignals = pendingSignalsRef.current.splice(0);
     for (const signal of queuedSignals) await processSignal(signal);
     return peer;
-  }, [processSignal, sendSignal]);
+  }, [processSignal, sendSignal, stopRingingTone]);
 
   useEffect(() => {
     if (!contextKey || !conversationQuery) return undefined;
@@ -149,6 +240,11 @@ export default function DispatchCallControls({
         setIncomingCall(previous => previous?.call_id === ringing?.call_id
           ? previous
           : nextIncoming);
+        if (nextIncoming) {
+          setCallContactName(nextIncoming.callerName || 'DropLag user');
+          setCallScreenOpen(true);
+          setCallMinimized(false);
+        }
       } catch (loadError) {
         if (active) console.error('Could not load dispatch call history:', loadError);
       }
@@ -164,10 +260,14 @@ export default function DispatchCallControls({
       if (!matches || call.recipient_id !== currentUserId) return;
       incomingCallRef.current = call;
       setIncomingCall(call);
+      setCallContactName(call.callerName || 'DropLag user');
+      setCallScreenOpen(true);
+      setCallMinimized(false);
       setError('');
     });
     socket.on('dispatch:call:accepted', ({ call }) => {
       if (call.call_id !== activeCallRef.current?.call_id) return;
+      stopRingingTone();
       setCurrentCall(call);
       setStatus('Connecting…');
       createPeer(call)
@@ -200,6 +300,8 @@ export default function DispatchCallControls({
       if (incomingMatches) {
         incomingCallRef.current = null;
         setIncomingCall(null);
+        setCallScreenOpen(false);
+        setCallMinimized(false);
       }
       refreshCalls();
     };
@@ -215,6 +317,8 @@ export default function DispatchCallControls({
         incomingCallRef.current = null;
         setIncomingCall(null);
         setStatus('Missed call');
+        setCallScreenOpen(false);
+        setCallMinimized(false);
       }
       refreshCalls();
     });
@@ -223,16 +327,21 @@ export default function DispatchCallControls({
       setError('');
       refreshCalls();
     });
-    socket.on('disconnect', () => setSocketConnected(false));
+    socket.on('disconnect', () => {
+      setSocketConnected(false);
+      if (activeCallRef.current?.status === 'RINGING') stopRingingTone();
+    });
     socket.on('connect_error', socketError => {
       console.warn('Voice call signaling is disconnected:', socketError.message);
       setSocketConnected(false);
+      if (activeCallRef.current?.status === 'RINGING') stopRingingTone();
       setError('Live voice calling is unavailable. Check the connection and try again.');
     });
     return () => {
       active = false;
       window.clearInterval(refreshTimer);
       setSocketConnected(false);
+      stopRingingTone();
       const callToEnd = activeCallRef.current;
       if (callToEnd) {
         requestRef.current(`/api/dispatch/calls/${encodeURIComponent(callToEnd.call_id)}/end`, {
@@ -255,6 +364,7 @@ export default function DispatchCallControls({
     deliveryId,
     processSignal,
     sendSignal,
+    stopRingingTone,
     setCurrentCall,
     supportThreadId
   ]);
@@ -262,10 +372,14 @@ export default function DispatchCallControls({
   const startCall = async () => {
     setError('');
     setStatus('Calling…');
+    setCallContactName(contactName);
+    setCallScreenOpen(true);
+    setCallMinimized(false);
     try {
       if (!socketRef.current?.connected) {
         throw new Error('Live voice-call signaling is disconnected. Reconnect and try again.');
       }
+      void startRingingTone();
       const payload = {
         ...(deliveryId ? { deliveryId } : { supportThreadId })
       };
@@ -302,6 +416,8 @@ export default function DispatchCallControls({
       setCurrentCall(call);
       incomingCallRef.current = null;
       setIncomingCall(null);
+      setCallMinimized(false);
+      setCallScreenOpen(true);
       setStatus('Connecting…');
       await createPeer(call);
       setCalls(previous => previous.map(item => item.call_id === call.call_id ? call : item));
@@ -321,6 +437,8 @@ export default function DispatchCallControls({
       incomingCallRef.current = null;
       setIncomingCall(null);
       setStatus('Call rejected');
+      setCallScreenOpen(false);
+      setCallMinimized(false);
     } catch (callError) {
       console.error('Could not reject the voice call:', callError);
       setError(callError.message);
@@ -348,65 +466,381 @@ export default function DispatchCallControls({
     }
   };
 
+  const minimizeCall = () => {
+    if (!activeCallRef.current && !incomingCallRef.current) return;
+    setCallScreenOpen(false);
+    setCallMinimized(true);
+  };
+
+  const restoreCall = () => {
+    setCallMinimized(false);
+    setCallScreenOpen(true);
+  };
+
   const toggleMute = () => {
     const nextMuted = !muted;
     streamRef.current?.getAudioTracks().forEach(track => { track.enabled = !nextMuted; });
     setMuted(nextMuted);
   };
 
+  const resetIncomingSwipe = () => {
+    swipeDragRef.current = { dragging: false, startX: 0, offsetX: 0 };
+    if (swipeThumbRef.current) {
+      swipeThumbRef.current.style.transition = 'transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)';
+      swipeThumbRef.current.style.transform = 'translateX(0px)';
+    }
+  };
+
+  const startIncomingSwipe = event => {
+    swipeDragRef.current = { dragging: true, startX: event.clientX, offsetX: 0 };
+    event.currentTarget.style.transition = 'none';
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const moveIncomingSwipe = event => {
+    if (!swipeDragRef.current.dragging || !swipeTrackRef.current || !swipeThumbRef.current) return;
+    const maxTravel = Math.max(
+      60,
+      (swipeTrackRef.current.clientWidth - swipeThumbRef.current.clientWidth) / 2 - 6
+    );
+    const offsetX = Math.max(
+      -maxTravel,
+      Math.min(maxTravel, event.clientX - swipeDragRef.current.startX)
+    );
+    swipeDragRef.current.offsetX = offsetX;
+    swipeThumbRef.current.style.transform = `translateX(${offsetX}px)`;
+  };
+
+  const finishIncomingSwipe = () => {
+    if (!swipeDragRef.current.dragging) return;
+    const thumbWidth = swipeThumbRef.current?.clientWidth || 48;
+    const maxTravel = swipeTrackRef.current
+      ? Math.max(60, (swipeTrackRef.current.clientWidth - thumbWidth) / 2 - 6)
+      : 110;
+    const threshold = maxTravel * 0.68;
+    const offsetX = swipeDragRef.current.offsetX;
+    if (offsetX >= threshold) {
+      void acceptCall();
+    } else if (offsetX <= -threshold) {
+      void rejectCall();
+    } else {
+      resetIncomingSwipe();
+    }
+  };
+
   if (!contextKey) return null;
   return (
-    <section className="mt-2 rounded-xl border border-violet-200 bg-white p-2.5" aria-label="Voice calls">
-      <audio ref={remoteAudioRef} autoPlay />
-      <div className="flex flex-wrap items-center gap-2">
-        {!activeCall && !incomingCall && (
-          <button
-            type="button"
-            onClick={startCall}
-            disabled={!socketConnected}
-            title={socketConnected ? 'Start an audio call' : 'Waiting for the live call service'}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Phone className="h-3.5 w-3.5" /> Voice call
-          </button>
-        )}
-        {!socketConnected && !error && (
-          <span role="status" className="text-[10px] font-semibold text-slate-500">Connecting to call service…</span>
-        )}
-        {status && <span role="status" className="text-[10px] font-semibold text-slate-600">{status}</span>}
-        {activeCall && (
+    <>
+      <section
+        className={compactLauncher
+          ? 'dispatch-call-launcher is-compact'
+          : 'mt-2 rounded-xl border border-violet-200 bg-white p-2.5'}
+        aria-label="Voice calls"
+      >
+        <audio ref={remoteAudioRef} autoPlay />
+        {!callScreenOpen && !callMinimized && (
           <>
-            <button type="button" onClick={toggleMute} className="rounded-lg border border-slate-300 p-2" aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}>
-              {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-            </button>
-            <button type="button" onClick={endCall} className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white">
-              <PhoneOff className="h-3.5 w-3.5" /> End call
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {!activeCall && !incomingCall && (
+                <button
+                  type="button"
+                  onClick={startCall}
+                  disabled={!socketConnected}
+                  title={socketConnected ? 'Start an audio call' : 'Waiting for the live call service'}
+                  className={compactLauncher
+                    ? 'dispatch-call-icon-launcher'
+                    : 'inline-flex items-center gap-1.5 rounded-lg bg-violet-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50'}
+                  aria-label="Start voice call"
+                >
+                  <Phone className="h-4 w-4" aria-hidden="true" />
+                  {!compactLauncher && 'Voice call'}
+                </button>
+              )}
+              {!compactLauncher && !socketConnected && !error && (
+                <span role="status" className="text-[10px] font-semibold text-slate-500">
+                  Connecting to call service…
+                </span>
+              )}
+              {!compactLauncher && status && <span role="status" className="text-[10px] font-semibold text-slate-600">{status}</span>}
+              {activeCall && (
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    className="rounded-lg border border-slate-300 p-2"
+                    aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+                  >
+                    {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={endCall}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white"
+                  >
+                    <PhoneOff className="h-3.5 w-3.5" /> End call
+                  </button>
+                </>
+              )}
+            </div>
+            {incomingCall && !activeCall && (
+              <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-violet-50 p-2">
+                <span className="text-[10px] font-bold text-violet-950">
+                  Incoming call from {incomingCall.callerName || 'DropLag user'}
+                </span>
+                <span className="flex gap-1.5">
+                  <button type="button" onClick={acceptCall} className="rounded-md bg-emerald-700 px-2.5 py-1.5 text-[10px] font-bold text-white">
+                    Accept
+                  </button>
+                  <button type="button" onClick={rejectCall} className="rounded-md bg-rose-700 px-2.5 py-1.5 text-[10px] font-bold text-white">
+                    Reject
+                  </button>
+                </span>
+              </div>
+            )}
+            {error && <p role="alert" className="mt-2 text-[10px] text-rose-700">{error}</p>}
+            {!compactLauncher && calls.length > 0 && (
+              <details className="mt-2">
+                <summary className="cursor-pointer text-[9px] font-semibold text-slate-500">
+                  Recent calls ({calls.length})
+                </summary>
+                <ul className="mt-1 space-y-1">
+                  {calls.slice(0, 5).map(call => (
+                    <li key={call.call_id} className="text-[9px] text-slate-600">
+                      {callStatusLabel(call.status)} · {new Date(call.created_at).toLocaleString()}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </>
         )}
-      </div>
-      {incomingCall && !activeCall && (
-        <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-violet-50 p-2">
-          <span className="text-[10px] font-bold text-violet-950">Incoming call from {incomingCall.callerName || 'DropLag user'}</span>
-          <span className="flex gap-1.5">
-            <button type="button" onClick={acceptCall} className="rounded-md bg-emerald-700 px-2.5 py-1.5 text-[10px] font-bold text-white">Accept</button>
-            <button type="button" onClick={rejectCall} className="rounded-md bg-rose-700 px-2.5 py-1.5 text-[10px] font-bold text-white">Reject</button>
-          </span>
-        </div>
+      </section>
+      {callScreenOpen && createPortal(
+        <div className="dispatch-call-backdrop">
+          <section
+            className="dispatch-call-screen"
+            role="dialog"
+            aria-modal="true"
+            aria-label={incomingCall && !activeCall ? 'Incoming voice call' : 'Voice call'}
+          >
+            <header className="dispatch-call-header">
+              <button
+                type="button"
+                className="dispatch-call-back-chat"
+                onClick={() => {
+                  if (activeCallRef.current || incomingCallRef.current) minimizeCall();
+                  else setCallScreenOpen(false);
+                }}
+                aria-label="Back to chat"
+              >
+                <ChevronLeft size={20} aria-hidden="true" />
+                <span>Chat</span>
+              </button>
+              <div className="dispatch-call-brand">
+                <span className="dispatch-call-brand-dot" />
+                <span>DropLag <i>VOICE</i></span>
+              </div>
+              {activeCall && (
+                <button
+                  type="button"
+                  className="dispatch-call-minimize-icon"
+                  onClick={minimizeCall}
+                  aria-label="Minimize call"
+                  title="Minimize call"
+                >
+                  <Minimize2 size={18} aria-hidden="true" />
+                </button>
+              )}
+            </header>
+            {incomingCall && !activeCall ? (
+              <main className="dispatch-call-incoming">
+                <span className="dispatch-call-phase is-incoming">
+                  <i /> Incoming voice call
+                </span>
+                <h1>{incomingCall.callerName || 'DropLag user'}</h1>
+                <p>Calling your DropLag chat</p>
+                <div className="dispatch-call-avatar dispatch-call-avatar-ringing">
+                  <span className="dispatch-call-avatar-ring" />
+                  <span className="dispatch-call-avatar-ring is-delayed" />
+                  <span className="dispatch-call-avatar-image">
+                    <img src={brandLogo} alt="" />
+                  </span>
+                </div>
+                {error && <p className="dispatch-call-error" role="alert">{error}</p>}
+                <div
+                  ref={swipeTrackRef}
+                  className="dispatch-call-swipe-track"
+                  aria-label="Swipe right to answer or left to decline"
+                >
+                  <span>Decline</span>
+                  <span>Answer</span>
+                  <button
+                    ref={swipeThumbRef}
+                    type="button"
+                    className="dispatch-call-swipe-thumb"
+                    onPointerDown={startIncomingSwipe}
+                    onPointerMove={moveIncomingSwipe}
+                    onPointerUp={finishIncomingSwipe}
+                    onPointerCancel={finishIncomingSwipe}
+                    aria-label="Drag to answer or decline"
+                  >
+                    <Phone size={18} aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="dispatch-call-incoming-actions">
+                  <button type="button" onClick={rejectCall} aria-label="Decline call">
+                    <PhoneOff size={23} aria-hidden="true" />
+                    <span>Decline</span>
+                  </button>
+                  <button type="button" onClick={acceptCall} aria-label="Answer call">
+                    <Phone size={23} aria-hidden="true" />
+                    <span>Answer</span>
+                  </button>
+                </div>
+              </main>
+            ) : (
+              <>
+                <main className="dispatch-call-active">
+                  <div className="dispatch-call-active-heading">
+                    <span className="dispatch-call-phase">
+                      <i /> {status || (error ? 'Call unavailable' : 'Connecting')}
+                    </span>
+                    <h1>{callContactName}</h1>
+                    <p>{activeCall ? formatCallDuration(elapsedSeconds) : 'Voice call'}</p>
+                  </div>
+                  <div className={`dispatch-call-avatar ${!status.toLowerCase().includes('connected') ? 'dispatch-call-avatar-ringing' : ''}`}>
+                    {!status.toLowerCase().includes('connected') && (
+                      <>
+                        <span className="dispatch-call-avatar-ring" />
+                        <span className="dispatch-call-avatar-ring is-delayed" />
+                      </>
+                    )}
+                    <span className="dispatch-call-avatar-image">
+                      <img src={brandLogo} alt="" />
+                    </span>
+                  </div>
+                  <div className="dispatch-call-waveform" aria-hidden="true">
+                    {Array.from({ length: 25 }, (_, index) => (
+                      <span
+                        key={index}
+                        style={{
+                          height: `${16 + ((index * 17) % 25)}px`,
+                          animationDelay: `${index * -45}ms`
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <p className="dispatch-call-caption">
+                    {error ? 'Check your connection and try again.' : 'Secure voice call'}
+                  </p>
+                  {error && <p className="dispatch-call-error" role="alert">{error}</p>}
+                </main>
+                <footer className="dispatch-call-controls">
+                  {activeCall ? (
+                    <>
+                      <button
+                        type="button"
+                        className={muted ? 'is-selected' : ''}
+                        onClick={toggleMute}
+                        aria-pressed={muted}
+                        aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+                      >
+                        {muted ? <MicOff size={20} aria-hidden="true" /> : <Mic size={20} aria-hidden="true" />}
+                        <span>{muted ? 'Muted' : 'Mute'}</span>
+                      </button>
+                      <button type="button" onClick={minimizeCall} aria-label="Minimize call">
+                        <Minimize2 size={20} aria-hidden="true" />
+                        <span>Minimize</span>
+                      </button>
+                      <button type="button" className="is-end-call" onClick={endCall} aria-label="End call">
+                        <PhoneOff size={20} aria-hidden="true" />
+                        <span>End</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dispatch-call-close-error"
+                      onClick={() => setCallScreenOpen(false)}
+                    >
+                      Close
+                    </button>
+                  )}
+                </footer>
+              </>
+            )}
+          </section>
+        </div>,
+        document.body
       )}
-      {error && <p role="alert" className="mt-2 text-[10px] text-rose-700">{error}</p>}
-      {calls.length > 0 && (
-        <details className="mt-2">
-          <summary className="cursor-pointer text-[9px] font-semibold text-slate-500">Recent calls ({calls.length})</summary>
-          <ul className="mt-1 space-y-1">
-            {calls.slice(0, 5).map(call => (
-              <li key={call.call_id} className="text-[9px] text-slate-600">
-                {callStatusLabel(call.status)} · {new Date(call.created_at).toLocaleString()}
-              </li>
-            ))}
-          </ul>
-        </details>
+      {callMinimized && (activeCall || incomingCall) && createPortal(
+        <div
+          className="dispatch-call-mini"
+          role="status"
+          aria-label={incomingCall && !activeCall ? 'Incoming call minimized' : 'Call minimized'}
+        >
+          <button
+            type="button"
+            className="dispatch-call-mini-main"
+            onClick={restoreCall}
+            aria-label={`Return to ${incomingCall && !activeCall ? 'incoming call' : 'call'} with ${callContactName}`}
+          >
+            <span className="dispatch-call-mini-avatar">
+              <img src={brandLogo} alt="" />
+            </span>
+            <span className="dispatch-call-mini-copy">
+              <strong>{callContactName}</strong>
+              <span>
+                <i />
+                {incomingCall && !activeCall
+                  ? 'Incoming call · Tap to return'
+                  : `${formatCallDuration(elapsedSeconds)} · Tap to return`}
+              </span>
+            </span>
+            <Expand size={18} aria-hidden="true" />
+          </button>
+          {incomingCall && !activeCall ? (
+            <>
+              <button
+                type="button"
+                className="dispatch-call-mini-mute is-decline"
+                onClick={rejectCall}
+                aria-label="Decline call"
+              >
+                <PhoneOff size={17} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="dispatch-call-mini-answer"
+                onClick={acceptCall}
+                aria-label="Answer call"
+              >
+                <Phone size={17} aria-hidden="true" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`dispatch-call-mini-mute ${muted ? 'is-selected' : ''}`}
+                onClick={toggleMute}
+                aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+              >
+                {muted ? <MicOff size={17} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                className="dispatch-call-mini-end"
+                onClick={endCall}
+                aria-label="End call"
+              >
+                <PhoneOff size={17} aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>,
+        document.body
       )}
-    </section>
+    </>
   );
 }

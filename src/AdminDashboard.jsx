@@ -4,14 +4,16 @@ import {
   Bell,
   Building2,
   CheckCircle2,
+  CreditCard,
   ChevronLeft,
   ChevronDown,
-  CircleHelp,
   Eye,
   ExternalLink,
   LayoutDashboard,
   MapPin,
   Menu,
+  MessageSquare,
+  Moon,
   Package,
   Plus,
   Phone,
@@ -19,6 +21,7 @@ import {
   Route,
   Search,
   Settings,
+  Sun,
   Truck,
   Users,
   X
@@ -26,6 +29,7 @@ import {
 import { ADMIN_NAV_ITEMS } from './adminNavigation.js';
 import DirectDriverChatPanel from './DirectDriverChatPanel.jsx';
 import DeliveryChatPanel from './DeliveryChatPanel.jsx';
+import NotificationSoundSettings from './NotificationSoundSettings.jsx';
 import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
 import './AdminDashboard.css';
@@ -273,7 +277,7 @@ function RecentRidesPanel({ stops, drivers, recentlyViewedIds, onNavigate, onOpe
   );
 }
 
-function RiderHistoryProfile({ rider, stops, currentUser, request, isPreviewSession, now, backLabel, onBack, onOpenRide }) {
+function RiderHistoryProfile({ rider, stops, currentUser, request, isPreviewSession, isDarkMode, now, backLabel, onBack, onOpenRide }) {
   const riderStops = [...stops]
     .filter(stop => getHistoryRiderId(stop) === rider.id)
     .sort((a, b) => getRecentSortTime(b) - getRecentSortTime(a));
@@ -327,7 +331,9 @@ function RiderHistoryProfile({ rider, stops, currentUser, request, isPreviewSess
           adminId={currentUser.id}
           currentUserId={currentUser.id}
           role="ADMIN"
+          peerName={rider.name}
           request={request}
+          isDarkMode={isDarkMode}
         />
       )}
     </section>
@@ -462,7 +468,10 @@ function DriversPanel({ drivers, stops, now, onViewDriver }) {
               <span className={`admin-driver-status ${fresh ? 'is-online' : ''}`}>
                 <i />{fresh ? 'On duty' : driver.routeStatus === 'IN_PROGRESS' ? 'On route' : 'Offline'}
               </span>
-              <div className="admin-driver-deliveries"><strong>{assignedCount}</strong><span>assigned</span></div>
+              <div className="admin-driver-deliveries">
+                <strong>{assignedCount > 0 ? 'Rider found' : 'Not found'}</strong>
+                <span>{assignedCount} active {assignedCount === 1 ? 'delivery' : 'deliveries'}</span>
+              </div>
               <button type="button" className="admin-view-button" onClick={() => onViewDriver(driver)}>View profile</button>
             </article>
           );
@@ -496,7 +505,56 @@ function PlaceholderPage({ page, stops, onNavigate }) {
   );
 }
 
-function ProfileSettingsPage({ currentUser, onNavigate }) {
+function PaymentsPanel({ currentUser }) {
+  const accountName = currentUser.orgName || currentUser.businessName || currentUser.name || 'Business account';
+  return (
+    <section className="admin-payments-page" aria-label="Business payments">
+      <div className="admin-payments-grid">
+        <article className="admin-payment-atm-card" aria-label="DropLag business payment card preview">
+          <div className="admin-payment-card-heading">
+            <span className="admin-payment-brand-mark" aria-hidden="true">D</span>
+            <span className="admin-payment-brand-copy"><strong>DropLag</strong><small>BUSINESS</small></span>
+            <span className="admin-payment-card-status">PAYMENTS</span>
+          </div>
+          <span className="admin-payment-card-chip" aria-hidden="true"><i /></span>
+          <div className="admin-payment-card-balance">
+            <span>Available balance</span>
+            <strong>Not connected</strong>
+          </div>
+          <div className="admin-payment-card-footer">
+            <span><small>ACCOUNT HOLDER</small><strong>{accountName}</strong></span>
+            <span className="admin-payment-card-network">DL</span>
+          </div>
+        </article>
+
+        <article className="admin-panel admin-payment-summary">
+          <div className="admin-panel-heading">
+            <div><h2>Business payments</h2><p>Payment account overview</p></div>
+            <CreditCard size={20} aria-hidden="true" />
+          </div>
+          <div className="admin-payment-summary-status">
+            <span className="admin-payment-status-dot" />
+            <span><strong>Wallet not connected</strong><small>No balance or payment history is available yet.</small></span>
+          </div>
+          <p className="admin-payment-summary-note">
+            This card is a visual preview only. Deposits, transfers, and live balances are not enabled.
+          </p>
+        </article>
+      </div>
+      <p className="admin-payment-preview-note" role="note">
+        Connect a payment provider to activate business wallet features.
+      </p>
+    </section>
+  );
+}
+
+function ProfileSettingsPage({
+  currentUser,
+  onNavigate,
+  isDarkMode,
+  onToggleDarkMode,
+  notificationSoundSettings
+}) {
   const initials = String(currentUser.name || 'Admin')
     .split(/\s+/)
     .slice(0, 2)
@@ -564,6 +622,37 @@ function ProfileSettingsPage({ currentUser, onNavigate }) {
           <span>Access</span>
           <strong>Administrator</strong>
         </div>
+      </section>
+
+      <NotificationSoundSettings
+        idPrefix="admin"
+        soundId={notificationSoundSettings.soundId}
+        onSoundChange={notificationSoundSettings.onSoundChange}
+        onEnableSound={notificationSoundSettings.onEnableSound}
+        onPreviewSound={notificationSoundSettings.onPreviewSound}
+        audioReady={notificationSoundSettings.audioReady}
+        audioError={notificationSoundSettings.audioError}
+        preferenceError={notificationSoundSettings.preferenceError}
+      />
+
+      <section className="admin-appearance-setting" aria-labelledby="admin-appearance-title">
+        <span className="admin-appearance-icon" aria-hidden="true">
+          {isDarkMode ? <Moon size={18} /> : <Sun size={18} />}
+        </span>
+        <div className="admin-appearance-copy">
+          <h3 id="admin-appearance-title">Dark mode</h3>
+          <p>Use a darker appearance across the admin dashboard.</p>
+        </div>
+        <button
+          type="button"
+          className="admin-appearance-switch"
+          role="switch"
+          aria-label="Dark mode"
+          aria-checked={isDarkMode}
+          onClick={onToggleDarkMode}
+        >
+          <span />
+        </button>
       </section>
     </section>
   );
@@ -665,6 +754,8 @@ function MobileAdminNav({ page, onNavigate, onOpenMenu }) {
 export default function AdminDashboard({
   page = 'OVERVIEW',
   currentUser,
+  isDarkMode,
+  onToggleDarkMode,
   request,
   isPreviewSession,
   stops,
@@ -678,12 +769,14 @@ export default function AdminDashboard({
   onNavigate,
   onStartDelivery,
   onOpenMenu,
+  onOpenSupport,
   onTrackDriver,
   activeRider,
   onRememberRide,
   onStopUpdate,
   notificationDeliveryId,
   onNotificationNavigationComplete,
+  notificationSoundSettings,
 }) {
   const [selectedDeliveryOverride, setSelectedDelivery] = useState(null);
   const notificationSelectedDelivery = page === 'DELIVERIES' && notificationDeliveryId
@@ -857,8 +950,14 @@ export default function AdminDashboard({
             <Bell size={18} />
             {notifications > 0 && <span>{notifications > 99 ? '99+' : notifications}</span>}
           </button>
-          <button type="button" className="admin-icon-button" title="Help and support" aria-label="Help and support">
-            <CircleHelp size={18} />
+          <button
+            type="button"
+            className="admin-icon-button"
+            title="Customer Care chat"
+            aria-label="Customer Care chat"
+            onClick={onOpenSupport}
+          >
+            <MessageSquare size={18} />
           </button>
           <div className="admin-profile">
             <div className="admin-profile-copy"><strong>{currentUser.name}</strong><span>Administrator</span></div>
@@ -975,6 +1074,7 @@ export default function AdminDashboard({
                   request={request}
                   autoOpen
                   conversationTitle={`Chat with ${selectedTrackingDriver?.name || 'rider'}`}
+                  isDarkMode={isDarkMode}
                 />
               )}
               {!isPreviewSession
@@ -986,7 +1086,9 @@ export default function AdminDashboard({
                     adminId={currentUser.id}
                     currentUserId={currentUser.id}
                     role="ADMIN"
+                    peerName={selectedTrackingDriver.name}
                     request={request}
+                    isDarkMode={isDarkMode}
                   />
                 )}
             </section>
@@ -1032,7 +1134,9 @@ export default function AdminDashboard({
                   adminId={currentUser.id}
                   currentUserId={currentUser.id}
                   role="ADMIN"
+                  peerName={selectedTrackingDriver.name}
                   request={request}
+                  isDarkMode={isDarkMode}
                 />
               )}
             </section>
@@ -1040,7 +1144,13 @@ export default function AdminDashboard({
         </div>
       ) : page === 'SETTINGS' ? (
         <div className="admin-page-content">
-          <ProfileSettingsPage currentUser={currentUser} onNavigate={navigate} />
+          <ProfileSettingsPage
+            currentUser={currentUser}
+            onNavigate={navigate}
+            isDarkMode={isDarkMode}
+            onToggleDarkMode={onToggleDarkMode}
+            notificationSoundSettings={notificationSoundSettings}
+          />
         </div>
       ) : page === 'ROUTES' ? (
         <section className="admin-panel admin-placeholder-panel">
@@ -1077,6 +1187,7 @@ export default function AdminDashboard({
               currentUser={currentUser}
               request={request}
               isPreviewSession={isPreviewSession}
+              isDarkMode={isDarkMode}
               now={now}
               backLabel={showHistory ? 'history' : 'recent rides'}
               onBack={() => setSelectedRiderId('')}
@@ -1096,7 +1207,11 @@ export default function AdminDashboard({
           {showDrivers && <DriversPanel drivers={drivers} stops={stops} now={now} onViewDriver={setSelectedDriver} />}
         </div>
       ) : (
-        <div className="admin-page-content"><PlaceholderPage page={page} stops={stops} onNavigate={navigate} /></div>
+        <div className="admin-page-content">
+          {page === 'PAYMENTS'
+            ? <PaymentsPanel currentUser={currentUser} />
+            : <PlaceholderPage page={page} stops={stops} onNavigate={navigate} />}
+        </div>
       )}
 
       {page !== 'ROUTES' && (
@@ -1226,7 +1341,9 @@ export default function AdminDashboard({
                 adminId={currentUser.id}
                 currentUserId={currentUser.id}
                 role="ADMIN"
+                peerName={selectedDeliveryDriver.name}
                 request={request}
+                isDarkMode={isDarkMode}
               />
             )}
           </section>
@@ -1249,6 +1366,7 @@ export default function AdminDashboard({
               <div><dt>Phone</dt><dd>{selectedDriver.phone || '—'}</dd></div>
               <div><dt>Current status</dt><dd>{selectedDriver.isTracking && selectedDriver.locationUpdatedAt && now - new Date(selectedDriver.locationUpdatedAt).getTime() < 90_000 ? 'On duty · sharing location' : selectedDriver.routeStatus === 'IN_PROGRESS' ? 'On route' : 'Offline'}</dd></div>
               <div><dt>Last GPS update</dt><dd>{selectedDriver.isTracking && selectedDriver.locationUpdatedAt ? formatRelativeTime(selectedDriver.locationUpdatedAt, now) : 'Not sharing'}</dd></div>
+              <div><dt>Dispatch match</dt><dd>{stops.some(stop => stop.assignedDriverId === selectedDriver.id && !isDelivered(stop)) ? 'Rider found' : 'No active delivery'}</dd></div>
               <div><dt>Assigned deliveries</dt><dd>{stops.filter(stop => stop.assignedDriverId === selectedDriver.id && !isDelivered(stop)).length}</dd></div>
             </dl>
             {selectedDriver.isTracking
@@ -1274,7 +1392,9 @@ export default function AdminDashboard({
                 adminId={currentUser.id}
                 currentUserId={currentUser.id}
                 role="ADMIN"
+                peerName={selectedDriver.name}
                 request={request}
+                isDarkMode={isDarkMode}
               />
             )}
           </section>

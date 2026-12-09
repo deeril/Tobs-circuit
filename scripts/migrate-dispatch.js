@@ -80,6 +80,13 @@ export const migrations = [
       ['delivery_verification_codes', 'code_iv'],
       ['delivery_verification_codes', 'code_auth_tag']
     ]
+  },
+  {
+    id: '20261206_01',
+    file: '20261206_01_allow_multiple_active_rider_assignments.sql',
+    tables: [],
+    columns: [],
+    verifySchema: false
   }
 ];
 

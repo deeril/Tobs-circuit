@@ -1481,6 +1481,271 @@
   line-height: 1.6;
 }
 
+.admin-payments-page {
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.admin-payments-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(260px, 0.9fr);
+  align-items: stretch;
+  gap: 18px;
+}
+
+.admin-payment-atm-card {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  min-width: 0;
+  min-height: 250px;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 22px;
+  background: linear-gradient(135deg, #48426d 0%, #312c51 58%, #514978 100%);
+  padding: 22px;
+  color: #fff;
+  box-shadow: 0 18px 38px rgb(49 44 81 / 24%);
+}
+
+.admin-payment-atm-card::before,
+.admin-payment-atm-card::after {
+  position: absolute;
+  z-index: 0;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 50%;
+  content: "";
+  pointer-events: none;
+}
+
+.admin-payment-atm-card::before {
+  top: -105px;
+  right: -44px;
+  width: 220px;
+  height: 220px;
+  background: rgb(255 255 255 / 5%);
+}
+
+.admin-payment-atm-card::after {
+  right: -112px;
+  bottom: -155px;
+  width: 270px;
+  height: 270px;
+}
+
+.admin-payment-atm-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.admin-payment-card-heading,
+.admin-payment-card-footer {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-payment-brand-mark {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 28%);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 13%);
+  font-size: 18px;
+  font-weight: 900;
+}
+
+.admin-payment-brand-copy {
+  display: grid;
+  gap: 2px;
+}
+
+.admin-payment-brand-copy strong {
+  font-size: 14px;
+  font-weight: 850;
+}
+
+.admin-payment-brand-copy small,
+.admin-payment-card-footer small {
+  color: rgb(255 255 255 / 65%);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+.admin-payment-card-status {
+  margin-left: auto;
+  border: 1px solid rgb(255 255 255 / 23%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+  padding: 6px 9px;
+  color: #f0edff;
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: 0.1em;
+}
+
+.admin-payment-card-chip {
+  position: relative;
+  display: block;
+  width: 39px;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 48%);
+  border-radius: 6px;
+  background: linear-gradient(135deg, #f3d9a7, #bc975c);
+  box-shadow: inset 0 0 0 1px rgb(115 81 33 / 25%);
+}
+
+.admin-payment-card-chip::before,
+.admin-payment-card-chip::after,
+.admin-payment-card-chip > i {
+  position: absolute;
+  background: rgb(115 81 33 / 34%);
+  content: "";
+}
+
+.admin-payment-card-chip::before {
+  inset: 0 12px;
+  border-right: 1px solid rgb(115 81 33 / 38%);
+  border-left: 1px solid rgb(115 81 33 / 38%);
+}
+
+.admin-payment-card-chip::after {
+  inset: 12px 0;
+  border-top: 1px solid rgb(115 81 33 / 38%);
+  border-bottom: 1px solid rgb(115 81 33 / 38%);
+}
+
+.admin-payment-card-chip > i {
+  inset: 7px 12px;
+  border: 1px solid rgb(115 81 33 / 38%);
+  border-radius: 3px;
+}
+
+.admin-payment-card-balance {
+  position: relative;
+  display: grid;
+  gap: 5px;
+}
+
+.admin-payment-card-balance > span {
+  color: rgb(255 255 255 / 73%);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.admin-payment-card-balance > strong {
+  font-size: clamp(24px, 4vw, 32px);
+  font-weight: 850;
+  letter-spacing: -0.04em;
+}
+
+.admin-payment-card-footer {
+  justify-content: space-between;
+  border-top: 1px solid rgb(255 255 255 / 20%);
+  padding-top: 12px;
+}
+
+.admin-payment-card-footer > span:first-child {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.admin-payment-card-footer strong {
+  overflow: hidden;
+  max-width: 100%;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-payment-card-network {
+  display: grid;
+  width: 36px;
+  height: 26px;
+  place-items: center;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 13%);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+
+.admin-payment-summary {
+  display: flex;
+  min-height: 250px;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.admin-payment-summary-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 24px;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #f9fafb;
+  padding: 13px;
+}
+
+.admin-payment-status-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  margin-top: 3px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
+
+.admin-payment-summary-status > span:last-child {
+  display: grid;
+  gap: 4px;
+}
+
+.admin-payment-summary-status strong {
+  color: #111827;
+  font-size: 11px;
+}
+
+.admin-payment-summary-status small {
+  color: #6b7280;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.admin-payment-summary-note,
+.admin-payment-preview-note {
+  color: #6b7280;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.admin-payment-summary-note {
+  margin: 14px 0 0;
+}
+
+.admin-payment-preview-note {
+  margin: 14px 2px 0;
+}
+
+@media (max-width: 720px) {
+  .admin-payments-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .admin-primary-button {
   margin-top: 17px;
   border: 0;
@@ -2792,4 +3057,453 @@
   .admin-mobile-nav button {
     transition: none;
   }
+}
+
+.admin-appearance-setting {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 13px;
+  margin-top: 16px;
+  padding: 16px 18px;
+  border: 1px solid #e5e7eb;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.admin-appearance-icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.admin-appearance-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.admin-appearance-copy h3 {
+  margin: 0;
+  color: #111827;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.admin-appearance-copy p {
+  margin: 4px 0 0;
+  color: #6b7280;
+  font-size: 10px;
+}
+
+.admin-appearance-switch {
+  display: inline-flex;
+  width: 46px;
+  height: 26px;
+  flex: 0 0 auto;
+  align-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: #cbd5e1;
+  padding: 3px;
+  transition: background 150ms ease;
+}
+
+.admin-appearance-switch > span {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 25%);
+  transition: transform 150ms ease;
+}
+
+.admin-appearance-switch[aria-checked="true"] {
+  background: #2563eb;
+}
+
+.admin-appearance-switch[aria-checked="true"] > span {
+  transform: translateX(20px);
+}
+
+.admin-appearance-switch:focus-visible {
+  outline: 3px solid rgb(37 99 235 / 35%);
+  outline-offset: 3px;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode {
+  --admin-dark-page: #141a24;
+  --admin-dark-surface: #1c2431;
+  --admin-dark-raised: #222c3a;
+  --admin-dark-border: #364153;
+  --admin-dark-text: #e4e9f1;
+  --admin-dark-muted: #a4afbf;
+  background: var(--admin-dark-page) !important;
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .tobs-admin-dashboard,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-page-content {
+  background: var(--admin-dark-page) !important;
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode > .admin-dashboard-sidebar,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-topbar,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-header,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-controls,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-card,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-details > div,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-appearance-setting,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-stat-card,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-panel,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-payment-summary-status,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-metric,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-card,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-rider-group,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-recent-ride,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-tracking-rider-summary,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-delivery-dialog {
+  border-color: var(--admin-dark-border) !important;
+  background-color: var(--admin-dark-surface) !important;
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-summary {
+  border-color: var(--admin-dark-border);
+  background: linear-gradient(135deg, var(--admin-dark-surface), #252e3d);
+  color: var(--admin-dark-text);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-dashboard-sidebar,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-controls > section,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-controls .admin-fleet-card {
+  border-color: var(--admin-dark-border) !important;
+  background: var(--admin-dark-surface) !important;
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-profile,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-dashboard-sidebar .admin-sidebar-nav button:hover,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-recent-ride:hover,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-rider-button:hover,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-shortcuts button,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-shortcuts button:hover {
+  border-color: var(--admin-dark-border);
+  background: var(--admin-dark-raised) !important;
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-dashboard-sidebar {
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-details,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-details > div + div,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-controls,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-deliveries-table th,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-table-search,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-filter-select,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-tabs button,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-period-tabs,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-chart-track,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-table-footer button {
+  border-color: var(--admin-dark-border) !important;
+  background-color: var(--admin-dark-raised) !important;
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-mobile-nav {
+  border-color: var(--admin-dark-border);
+  background: rgb(28 36 49 / 96%);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-mobile-nav button,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-nav button {
+  color: var(--admin-dark-muted);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-nav button[aria-current="page"],
+#root .app-shell.admin-dashboard.is-dark-mode .admin-mobile-nav button[aria-current="page"] {
+  background: #30394a;
+  color: #a9c8ff;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-appearance-setting,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-appearance-icon {
+  border-color: var(--admin-dark-border);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-appearance-icon,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-role,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-avatar,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-navigation button[aria-current="page"] {
+  background: #30394a;
+  color: #a9c8ff;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-appearance-copy h3,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-identity h3,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-details strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-title h2,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-topbar-heading h1,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-heading h2,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-metric-copy strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-stat-copy strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-panel-heading h2,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-map-page-heading h2,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-profile-copy h2,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-tracking-routes h3,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-delivery-dialog h2,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-driver-deliveries strong {
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-title > span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-identity p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-details span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-appearance-copy p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-breadcrumb,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-breadcrumb strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-topbar-heading p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-heading p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-overview-metric-copy small,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-stat-copy p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-stat-copy span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-panel-heading p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-map-page-heading p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-profile-copy p,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-tracking-rider-copy small,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-tracking-details-list dt,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-tracking-details-list dd,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-delivery-dialog dt,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-delivery-dialog dd {
+  color: var(--admin-dark-muted) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-back-icon,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-settings-navigation button,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-call-button,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-icon-button,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-mobile-menu-button {
+  border-color: var(--admin-dark-border);
+  background: var(--admin-dark-raised);
+  color: var(--admin-dark-text);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-copy strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-profile-copy strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-payment-summary-status strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-card-heading strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-rider-group-heading strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-rider-button strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-recent-ride strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-driver-info strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-activity-list strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-route > span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-card-footer > span {
+  color: #d3dae5;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-profile-copy span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-sidebar-profile-copy small,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-payment-summary-status small,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-payment-summary-note,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-payment-preview-note,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-card-heading small,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-rider-button small,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-recent-ride small,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-driver-info span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-chart-label,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-chart-total,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-chart-legend span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-map-caption span {
+  color: var(--admin-dark-muted);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-deliveries-table th,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-deliveries-table td,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-card-footer,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-driver-card,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-dialog-heading,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-delivery-dialog dl > div {
+  border-color: var(--admin-dark-border);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-deliveries-table th {
+  color: var(--admin-dark-muted) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-deliveries-table td,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-activity-list strong,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-activity-list li > div > span {
+  color: #c4cedb;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-global-search,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-table-search,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-filter-select,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-delivery-dialog select,
+#root .app-shell.admin-dashboard.is-dark-mode input,
+#root .app-shell.admin-dashboard.is-dark-mode select,
+#root .app-shell.admin-dashboard.is-dark-mode textarea {
+  border-color: var(--admin-dark-border) !important;
+  background-color: var(--admin-dark-raised) !important;
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode input::placeholder,
+#root .app-shell.admin-dashboard.is-dark-mode textarea::placeholder {
+  color: #8793a5;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-period-tabs button[aria-pressed="true"],
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-tabs button[aria-pressed="true"] {
+  background: #30394a;
+  color: #a9c8ff;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-status-badge,
+#root .app-shell.admin-dashboard.is-dark-mode .status-on-the-way,
+#root .app-shell.admin-dashboard.is-dark-mode .status-in-progress {
+  background: #2a3749;
+  color: #a9c8ff;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .status-completed,
+#root .app-shell.admin-dashboard.is-dark-mode .status-delivered,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-live-indicator {
+  border-color: #285143;
+  background: #1e382f;
+  color: #8ce0b8;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .status-failed,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-delivery-unassigned-note {
+  border-color: #633742;
+  background: #3a252d;
+  color: #ffb4be;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-stat-icon,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-activity-icon,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-profile-avatar,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-panel-count,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-history-tabs button span,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-tracking-routes h3 span {
+  background: #30394a;
+  color: #a9c8ff;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-map-frame,
+#root .app-shell.admin-dashboard.is-dark-mode .admin-map-frame-full {
+  border-color: var(--admin-dark-border);
+  background: #1c2431;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .maplibregl-ctrl-group,
+#root .app-shell.admin-dashboard.is-dark-mode .maplibregl-ctrl-attrib {
+  border-color: var(--admin-dark-border);
+  background-color: var(--admin-dark-raised) !important;
+  color: var(--admin-dark-muted);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .maplibregl-ctrl-group button {
+  border-color: var(--admin-dark-border);
+  background-color: var(--admin-dark-raised);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(1);
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-white"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-slate-50"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-slate-100"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-gray-50"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-gray-100"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-slate-950"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-slate-900"] {
+  background-color: var(--admin-dark-surface) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-slate-800"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-slate-700"] {
+  background-color: var(--admin-dark-raised) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-amber-500"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-amber-400"] {
+  background-color: #5a421b !important;
+  color: #ffe2a8 !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-amber-500"]:hover,
+#root .app-shell.admin-dashboard.is-dark-mode [class*="bg-amber-400"]:hover {
+  background-color: #6a4d20 !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-route-actions > div:first-child button:last-child {
+  background-color: #5a421b !important;
+  color: #ffe2a8 !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card > div:last-child > div > button:first-child {
+  border-color: #426c5b !important;
+  background-color: #263f35 !important;
+  color: #a7ebc4 !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="bg-emerald-500/"],
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="bg-emerald-400/"] {
+  background-color: #263f35 !important;
+  color: #a7ebc4 !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="bg-rose-500/"],
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="bg-rose-400/"] {
+  border-color: #633742 !important;
+  background-color: #3a252d !important;
+  color: #ffb4be !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="text-emerald-"],
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="text-rose-"] {
+  color: #b7c8d8 !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="text-emerald-300"] {
+  color: #a7ebc4 !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode .admin-fleet-card [class*="text-rose-300"] {
+  color: #ffb4be !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-slate-950"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-slate-900"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-slate-800"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-slate-700"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-gray-900"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-gray-800"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-gray-700"] {
+  color: var(--admin-dark-text) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-slate-600"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-slate-500"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-slate-400"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-gray-600"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-gray-500"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="text-gray-400"] {
+  color: var(--admin-dark-muted) !important;
+}
+
+#root .app-shell.admin-dashboard.is-dark-mode [class*="border-slate-"],
+#root .app-shell.admin-dashboard.is-dark-mode [class*="border-gray-"] {
+  border-color: var(--admin-dark-border) !important;
 }

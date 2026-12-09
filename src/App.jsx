@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import brandLogo from './assets/droplag-logo.png';
 import bicycleDeliveryImage from './assets/droplag-cargo-bicycle.png';
@@ -20,6 +20,12 @@ import { getRiderTrackingStop } from './history-tracking.js';
 import RiderDashboard from './RiderDashboard.jsx';
 import { getGeolocationFailure } from './rider-dashboard-utils.js';
 import { createRealtimeSocket } from './realtime-socket.js';
+import {
+  getSavedNotificationSound,
+  playNotificationSound,
+  saveNotificationSound,
+  unlockNotificationAudio
+} from './notification-sounds.js';
 import {
   getAddressSuggestionDetails,
   getAddressSuggestionLabel,
@@ -119,6 +125,7 @@ const DELIVERY_CANCELLATION_REASONS = [
   'Other'
 ];
 const MAX_DELIVERY_ADDRESSES = 5;
+const MAX_ACTIVE_RIDER_DELIVERIES = 5;
 
 const createDeliveryAddressDraft = () => ({
   id: `l_${crypto.randomUUID()}`,
@@ -690,6 +697,25 @@ function RoutePlannerApp() {
   const passwordResetToken = invitationParams.get('reset') || '';
   const [activePasswordResetToken, setActivePasswordResetToken] = useState(passwordResetToken);
   const [currentUser, setCurrentUser] = useState(null);
+  const [notificationSettingsByUser, setNotificationSettingsByUser] = useState({});
+  const currentNotificationSettings = notificationSettingsByUser[currentUser?.id] || {};
+  const notificationSoundId = currentNotificationSettings.soundId || getSavedNotificationSound(currentUser?.id);
+  const notificationAudioReady = currentNotificationSettings.audioReady === true;
+  const notificationAudioError = currentNotificationSettings.audioError || '';
+  const notificationPreferenceError = currentNotificationSettings.preferenceError || '';
+  const updateNotificationSetting = useCallback((key, value) => {
+    if (!currentUser?.id) return;
+    setNotificationSettingsByUser(previous => ({
+      ...previous,
+      [currentUser.id]: { ...previous[currentUser.id], [key]: value }
+    }));
+  }, [currentUser?.id]);
+  const notificationAudioRef = useRef(null);
+  const knownAdminNotificationIdsRef = useRef(null);
+  const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem('droplag_theme') === 'dark');
+  const [isAdminDarkMode, setIsAdminDarkMode] = useState(() =>
+    localStorage.getItem('droplag_admin_theme') === 'dark'
+  );
   const [isPreviewSession, setIsPreviewSession] = useState(false);
   const [users, setUsers] = useState([]);
 
@@ -705,6 +731,14 @@ function RoutePlannerApp() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.STOPS, JSON.stringify(stops));
   }, [stops]);
+
+  useEffect(() => {
+    localStorage.setItem('droplag_theme', isDarkMode ? 'dark' : 'light');
+  }, [isDarkMode]);
+
+  useEffect(() => {
+    localStorage.setItem('droplag_admin_theme', isAdminDarkMode ? 'dark' : 'light');
+  }, [isAdminDarkMode]);
 
   useEffect(() => {
     const syncStoredStops = (event) => {
@@ -797,6 +831,37 @@ const [authError, setAuthError] = useState('');
   }, []);
 
   useEffect(() => {
+    if (!currentUser?.id) return;
+    knownAdminNotificationIdsRef.current = null;
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (currentUser?.role !== 'ADMIN') return undefined;
+    let active = true;
+    const unlock = () => {
+      unlockNotificationAudio(notificationAudioRef)
+        .then(audioContext => {
+          if (active) updateNotificationSetting('audioReady', audioContext.state === 'running');
+        })
+        .catch(error => {
+          console.warn('Notification sound is unavailable:', error);
+          if (active) updateNotificationSetting('audioError', error.message);
+        });
+    };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => {
+      active = false;
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+      notificationAudioRef.current?.close().catch(error => {
+        console.warn('Could not close notification audio:', error);
+      });
+      notificationAudioRef.current = null;
+    };
+  }, [currentUser?.id, currentUser?.role, updateNotificationSetting]);
+
+  useEffect(() => {
     if (!currentUser?.id || isPreviewSession || currentUser.role === 'CUSTOMER_CARE') return undefined;
     let cancelled = false;
     const refreshAccountData = async () => {
@@ -837,7 +902,32 @@ const [authError, setAuthError] = useState('');
       refreshing = true;
       try {
         const { notifications } = await apiRequest('/api/dispatch/notifications');
-        if (active) setDispatchNotifications(notifications);
+        if (active) {
+          if (currentUser.role === 'ADMIN') {
+            const knownIds = knownAdminNotificationIdsRef.current;
+            if (knownIds) {
+              for (const notification of notifications) {
+                if (!knownIds.has(notification.notification_id)
+                  && !notification.read_at) {
+                  unlockNotificationAudio(notificationAudioRef)
+                    .then(audioContext => {
+                      playNotificationSound(audioContext, notificationSoundId);
+                      updateNotificationSetting('audioReady', true);
+                      updateNotificationSetting('audioError', '');
+                    })
+                    .catch(error => {
+                      console.warn('Could not play admin notification sound:', error);
+                      updateNotificationSetting('audioError', error.message);
+                    });
+                }
+              }
+            }
+            knownAdminNotificationIdsRef.current = new Set(
+              notifications.map(notification => notification.notification_id)
+            );
+          }
+          setDispatchNotifications(notifications);
+        }
       } catch (error) {
         console.error('Could not refresh dispatch notifications:', error);
       } finally {
@@ -850,7 +940,7 @@ const [authError, setAuthError] = useState('');
       active = false;
       window.clearInterval(intervalId);
     };
-  }, [currentUser?.id, currentUser?.role, isPreviewSession]);
+  }, [currentUser?.id, currentUser?.role, isPreviewSession, notificationSoundId, updateNotificationSetting]);
 
   useEffect(() => {
     if (!currentUser?.id || !routeDataReady || isPreviewSession || currentUser.role === 'CUSTOMER_CARE') return undefined;
@@ -1049,6 +1139,19 @@ const [authError, setAuthError] = useState('');
   const [supportDraft, setSupportDraft] = useState('');
   const [supportBusy, setSupportBusy] = useState(false);
   const [supportError, setSupportError] = useState('');
+  useEffect(() => {
+    if (!supportChatOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const handleKeyDown = event => {
+      if (event.key === 'Escape') setSupportChatOpen(false);
+    };
+    document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [supportChatOpen]);
   const [activeDriverId, setActiveDriverId] = useState('');
   const [selectedStopId, setSelectedStopId] = useState(null);
   const [recentStopIds, setRecentStopIds] = useState([]);
@@ -1173,6 +1276,37 @@ const [authError, setAuthError] = useState('');
   const [dispatchNotificationError, setDispatchNotificationError] = useState('');
   const [clearingDispatchNotificationId, setClearingDispatchNotificationId] = useState('');
   const [clearingAllDispatchNotifications, setClearingAllDispatchNotifications] = useState(false);
+  const onNotificationSoundChange = soundId => {
+    updateNotificationSetting('soundId', soundId);
+    updateNotificationSetting('preferenceError', '');
+    try {
+      saveNotificationSound(currentUser?.id, soundId);
+    } catch (error) {
+      console.error('Could not save notification sound preference:', error);
+      updateNotificationSetting('preferenceError', 'The sound choice could not be saved on this device.');
+    }
+  };
+  const enableNotificationSound = async () => {
+    updateNotificationSetting('audioError', '');
+    try {
+      await unlockNotificationAudio(notificationAudioRef);
+      updateNotificationSetting('audioReady', true);
+    } catch (error) {
+      console.error('Could not enable admin notification sound:', error);
+      updateNotificationSetting('audioError', error.message);
+    }
+  };
+  const previewNotificationSound = async (soundId = notificationSoundId) => {
+    updateNotificationSetting('audioError', '');
+    try {
+      const audioContext = await unlockNotificationAudio(notificationAudioRef);
+      playNotificationSound(audioContext, soundId);
+      updateNotificationSetting('audioReady', true);
+    } catch (error) {
+      console.error('Could not preview admin notification sound:', error);
+      updateNotificationSetting('audioError', error.message);
+    }
+  };
   const markDispatchNotificationRead = async notification => {
     setDispatchNotificationError('');
     try {
@@ -1406,25 +1540,25 @@ const [authError, setAuthError] = useState('');
       Number.isFinite(point?.lat) && Number.isFinite(point?.lng)
     );
     if (!searchPoints.length) return [];
-    const unavailableStatuses = new Set(['DELIVERED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED']);
+    const unavailableStatuses = new Set([
+      'DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED'
+    ]);
     const mapRidersById = new Map(dispatchMapRiders.map(rider => [rider.id, rider]));
     const allDriversById = new Map(driversList.map(driver => [driver.id, driver]));
     for (const rider of marketplaceDrivers) {
-      if (!allDriversById.has(rider.id)) {
-        allDriversById.set(rider.id, {
-          ...rider,
-          status: 'ACTIVE',
-          routeStatus: 'IDLE',
-          isAvailable: true,
-          isTracking: true,
-          vehicleType: rider.vehicleType
-        });
-        mapRidersById.set(rider.id, {
-          ...rider,
-          isAvailable: true,
-          isTracking: true
-        });
-      }
+      allDriversById.set(rider.id, {
+        ...allDriversById.get(rider.id),
+        ...rider,
+        status: 'ACTIVE',
+        isAvailable: true,
+        isTracking: true
+      });
+      mapRidersById.set(rider.id, {
+        ...mapRidersById.get(rider.id),
+        ...rider,
+        isAvailable: true,
+        isTracking: true
+      });
     }
     for (const mapRider of dispatchMapRiders) {
       if (!allDriversById.has(mapRider.id)) {
@@ -1447,10 +1581,10 @@ const [authError, setAuthError] = useState('');
         ))
           && Number.isFinite(current.lat)
           && Number.isFinite(current.lng);
-        const hasActiveDelivery = stops.some(stop =>
+        const activeDeliveryCount = Math.max(Number(current.activeDeliveryCount) || 0, stops.filter(stop =>
           stop.assignedDriverId === driver.id
-          && !unavailableStatuses.has(String(stop.status || '').toUpperCase())
-        );
+          && !unavailableStatuses.has(String(stop.dispatchStatus || stop.status || '').toUpperCase())
+        ).length);
         const vehicleTypeMatches = !newStopForm.requiredVehicleType
           || String(current.vehicleType || current.vehicle_type || '').toUpperCase() === newStopForm.requiredVehicleType;
         const withinSearchRadius = searchPoints.some(point =>
@@ -1458,10 +1592,9 @@ const [authError, setAuthError] = useState('');
         );
         return (current.status === 'ACTIVE' || current.status === undefined)
           && current.isAvailable === true
-          && driver.routeStatus === 'IDLE'
           && locationIsFresh
           && withinSearchRadius
-          && !hasActiveDelivery
+          && activeDeliveryCount < 5
           && vehicleTypeMatches;
       })
       .map(driver => {
@@ -1475,6 +1608,10 @@ const [authError, setAuthError] = useState('');
           ...current,
           status: driver.status,
           routeStatus: driver.routeStatus,
+          activeDeliveryCount: Math.max(Number(current.activeDeliveryCount) || 0, stops.filter(stop =>
+            stop.assignedDriverId === driver.id
+            && !unavailableStatuses.has(String(stop.dispatchStatus || stop.status || '').toUpperCase())
+          ).length),
           distanceKm,
           etaMinutes: Math.max(1, Math.ceil((distanceKm / 20) * 60))
         };
@@ -1529,12 +1666,16 @@ const [authError, setAuthError] = useState('');
         && !completedStatuses.has(String(stop.status || '').toUpperCase())
       );
       const routeStatus = String(rider.routeStatus || '').toUpperCase();
+      const activeDeliveryCount = Math.max(
+        activeDeliveryStops.length,
+        Number(rider.activeDeliveryCount) || 0
+      );
       return {
         ...rider,
         allDeliveryStops,
         activeDeliveryStops,
-        activeDeliveryCount: activeDeliveryStops.length,
-        isOutForDelivery: activeDeliveryStops.length > 0 || routeStatus === 'IN_PROGRESS'
+        activeDeliveryCount,
+        isOutForDelivery: activeDeliveryCount > 0 || routeStatus === 'IN_PROGRESS'
       };
     });
   }, [bookingRiders, stops]);
@@ -1721,14 +1862,6 @@ const [authError, setAuthError] = useState('');
     setShowCandidateMap(false);
     setMapExpanded(false);
     setMobileSidebarOpen(false);
-  };
-  const trackFleetRider = driverId => {
-    const rider = bookingRiderSummaries.find(item => item.id === driverId);
-    const firstActiveStop = rider?.activeDeliveryStops[0];
-    if (currentUser?.role === 'ADMIN' && firstActiveStop?.deliveryVerificationRequired) {
-      void retrieveDeliveryVerificationCode(firstActiveStop.id);
-    }
-    openRiderLiveTracking(driverId, firstActiveStop?.id);
   };
   const openStreetMapUrl = mapStop && !mapStopHasCoordinates
     ? openStreetMapSearchUrl(mapStop.address)
@@ -2420,30 +2553,6 @@ const [authError, setAuthError] = useState('');
       console.error('Could not update cross-business batching consent:', error);
       setBusinessBatchConsent(!enabled);
       setDeliveryOfferError(`Cross-business batching preference was not saved: ${error.message}`);
-    }
-  };
-
-  const removeDriverAccount = async (driver) => {
-    const assignedStops = stops.filter(stop => stop.assignedDriverId === driver.id);
-    const confirmed = window.confirm(
-      `Remove ${driver.name}'s driver account? ${assignedStops.length} assigned stop${assignedStops.length === 1 ? ' will' : 's will'} be kept but unassigned.`
-    );
-    if (!confirmed) return;
-
-    try {
-      if (!isPreviewSession) {
-        await apiRequest(`/api/users/${encodeURIComponent(driver.id)}`, { method: 'DELETE' });
-      }
-      const remainingDrivers = driversList.filter(item => item.id !== driver.id);
-      setUsers(prev => prev.filter(user => user.id !== driver.id));
-      setStops(prev => prev.map(stop =>
-        stop.assignedDriverId === driver.id ? { ...stop, assignedDriverId: '' } : stop
-      ));
-      setActiveDriverId(prev => prev === driver.id ? remainingDrivers[0]?.id || '' : prev);
-      if (assignedStops.some(stop => stop.id === selectedStopId)) setSelectedStopId(null);
-    } catch (error) {
-      console.error('Could not remove the driver account:', error);
-      window.alert(`Driver account could not be removed: ${error.message}`);
     }
   };
 
@@ -3285,13 +3394,18 @@ const [authError, setAuthError] = useState('');
       return Promise.resolve();
     } else {
       if (isPreviewSession) {
-        setGpsStatus('Unavailable in preview');
-        setGpsErrorMessage('Live GPS sharing requires a signed-in rider account connected to dispatch.');
+        setGpsStatus('Preview only');
+        setGpsErrorMessage('This preview cannot share live location. Sign in with an active rider account to use GPS sharing.');
         return;
       }
-      if (!navigator.geolocation || !window.isSecureContext) {
+      if (!window.isSecureContext) {
         setGpsStatus('HTTPS required for location');
-        setGpsErrorMessage('Live location needs a secure connection and a browser that supports location access.');
+        setGpsErrorMessage('Live location needs a secure HTTPS connection. Open the app using its secure URL and try again.');
+        return;
+      }
+      if (!navigator.geolocation) {
+        setGpsStatus('Location unavailable');
+        setGpsErrorMessage('This browser does not support location access. Try an up-to-date browser on your device.');
         return;
       }
 
@@ -3326,70 +3440,80 @@ const [authError, setAuthError] = useState('');
         }).catch(error => {
           console.error('Could not share the driver location with dispatch:', error);
           setGpsStatus('Location sync retrying');
+          setGpsErrorMessage(`Live location could not be synchronized: ${error.message}. The app will retry automatically.`);
           setAuthError(`Live location could not be synchronized: ${error.message}`);
         });
       };
-      watchIdRef.current = navigator.geolocation.watchPosition(
-        (pos) => {
-          const { latitude, longitude, speed, heading } = pos.coords;
-          const position = {
-            lat: latitude,
-            lng: longitude,
-            speed: speed === null ? 0 : Math.min(300, Math.max(0, Math.round(speed * 3.6))),
-            heading: Number.isFinite(heading) && heading >= 0 && heading < 360 ? heading : null
-          };
-          gpsPositionRef.current = position;
-          if (Date.now() - lastLocationSyncRef.current >= 5000) {
-            publishLocation(position);
-          } else {
-            setGpsPos({ lat: position.lat, lng: position.lng });
-            setGpsSpeed(position.speed);
-          }
-          if (locationHeartbeatRef.current === null) {
-            locationHeartbeatRef.current = window.setInterval(() => {
-              if (gpsPositionRef.current) publishLocation(gpsPositionRef.current);
-            }, 15_000);
-          }
-        },
-        (err) => {
-          console.error('GPS tracking error:', err);
-          const locationFailure = getGeolocationFailure(err);
-          setGpsStatus(locationFailure.status);
-          setGpsErrorMessage(locationFailure.message);
-          gpsPositionRef.current = null;
-          setGpsPos(null);
-          setGpsSpeed(0);
-          if (locationHeartbeatRef.current !== null) {
-            window.clearInterval(locationHeartbeatRef.current);
-            locationHeartbeatRef.current = null;
-          }
-          setCurrentUser(prev => prev ? {
-            ...prev,
-            isTracking: false,
-            locationUpdatedAt: null,
-            lat: null,
-            lng: null,
-            speed: 0
-          } : prev);
-          setUsers(prev => prev.map(user => user.id === currentUser?.id
-            ? { ...user, isTracking: false, locationUpdatedAt: null, lat: null, lng: null, speed: 0 }
-            : user));
-          if (currentUser && !isPreviewSession) {
-            apiRequest('/api/users/me/location', {
-              method: 'PATCH',
-              body: JSON.stringify({ isTracking: false })
-            }).catch(error => console.error('Could not clear the driver live-location status:', error));
-          }
-          if (locationFailure.retryable) return;
+      try {
+        watchIdRef.current = navigator.geolocation.watchPosition(
+          (pos) => {
+            const { latitude, longitude, speed, heading } = pos.coords;
+            const position = {
+              lat: latitude,
+              lng: longitude,
+              speed: speed === null ? 0 : Math.min(300, Math.max(0, Math.round(speed * 3.6))),
+              heading: Number.isFinite(heading) && heading >= 0 && heading < 360 ? heading : null
+            };
+            gpsPositionRef.current = position;
+            if (Date.now() - lastLocationSyncRef.current >= 5000) {
+              publishLocation(position);
+            } else {
+              setGpsPos({ lat: position.lat, lng: position.lng });
+              setGpsSpeed(position.speed);
+            }
+            if (locationHeartbeatRef.current === null) {
+              locationHeartbeatRef.current = window.setInterval(() => {
+                if (gpsPositionRef.current) publishLocation(gpsPositionRef.current);
+              }, 15_000);
+            }
+          },
+          (err) => {
+            console.error('GPS tracking error:', err);
+            const locationFailure = getGeolocationFailure(err);
+            setGpsStatus(locationFailure.status);
+            setGpsErrorMessage(locationFailure.message);
+            gpsPositionRef.current = null;
+            setGpsPos(null);
+            setGpsSpeed(0);
+            if (locationHeartbeatRef.current !== null) {
+              window.clearInterval(locationHeartbeatRef.current);
+              locationHeartbeatRef.current = null;
+            }
+            setCurrentUser(prev => prev ? {
+              ...prev,
+              isTracking: false,
+              locationUpdatedAt: null,
+              lat: null,
+              lng: null,
+              speed: 0
+            } : prev);
+            setUsers(prev => prev.map(user => user.id === currentUser?.id
+              ? { ...user, isTracking: false, locationUpdatedAt: null, lat: null, lng: null, speed: 0 }
+              : user));
+            if (currentUser && !isPreviewSession) {
+              apiRequest('/api/users/me/location', {
+                method: 'PATCH',
+                body: JSON.stringify({ isTracking: false })
+              }).catch(error => console.error('Could not clear the driver live-location status:', error));
+            }
+            if (locationFailure.retryable) return;
 
-          setIsGpsActive(false);
-          if (watchIdRef.current !== null) {
+            setIsGpsActive(false);
+            if (watchIdRef.current !== null) {
               navigator.geolocation.clearWatch(watchIdRef.current);
               watchIdRef.current = null;
-          }
-        },
-        { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
-      );
+            }
+          },
+          { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+        );
+      } catch (error) {
+        console.error('Could not start GPS tracking:', error);
+        setIsGpsActive(false);
+        setGpsStatus('Location unavailable');
+        setGpsErrorMessage(error instanceof Error && error.message
+          ? `GPS tracking could not start: ${error.message}`
+          : 'GPS tracking could not start. Check your browser location settings and try again.');
+      }
     }
 
   };
@@ -4638,10 +4762,19 @@ const [authError, setAuthError] = useState('');
       </div>,
       document.body
     )}
-    <div className={`app-shell ${currentUser.role === 'ADMIN' ? 'admin-dashboard' : 'driver-dashboard'} ${currentUser.role === 'ADMIN' && activeAdminView === 'ROUTES' ? 'is-route-planner' : ''} flex h-dvh min-h-0 w-full flex-col overflow-y-auto bg-slate-950 font-sans text-slate-100 ${currentUser.role === 'DRIVER' ? 'select-text' : 'select-none'} md:flex-row md:overflow-hidden`}>
+    <div
+      data-theme={currentUser.role === 'DRIVER'
+        ? (isDarkMode ? 'dark' : 'light')
+        : currentUser.role === 'ADMIN'
+          ? (isAdminDarkMode ? 'dark' : 'light')
+          : undefined}
+      className={`app-shell ${currentUser.role === 'ADMIN' ? 'admin-dashboard' : 'driver-dashboard'} ${currentUser.role === 'ADMIN' && activeAdminView === 'ROUTES' ? 'is-route-planner' : ''} ${(currentUser.role === 'DRIVER' && isDarkMode) || (currentUser.role === 'ADMIN' && isAdminDarkMode) ? 'is-dark-mode' : ''} flex h-dvh min-h-0 w-full flex-col overflow-y-auto bg-slate-950 font-sans text-slate-100 ${currentUser.role === 'DRIVER' ? 'select-text' : 'select-none'} md:flex-row md:overflow-hidden`}
+    >
       {currentUser.role === 'DRIVER' ? (
         <RiderDashboard
           currentUser={currentUser}
+          isDarkMode={isDarkMode}
+          onToggleDarkMode={() => setIsDarkMode(mode => !mode)}
           logoUrl={currentOrgLogo}
           now={clockNow}
           routes={driverRouteStops}
@@ -4659,6 +4792,7 @@ const [authError, setAuthError] = useState('');
           payoutSaving={payoutSaving}
           payoutError={payoutError}
           payoutNotice={payoutNotice}
+          deliveryOfferError={deliveryOfferError}
           routeStatus={driverRouteStatus}
           respondingOfferId={respondingOfferId}
           isPreviewSession={isPreviewSession}
@@ -4671,7 +4805,12 @@ const [authError, setAuthError] = useState('');
                 currentLocation={null}
                 followDriverLocation={mapDriverIsLive && mapDriverHasCoordinates}
                 drivers={mapDriverHasCoordinates ? [currentUser] : []}
-                stops={driverRouteStops}
+                stops={[
+                  ...driverRouteStops,
+                  ...deliveryOffers
+                    .map(offer => offer.stop)
+                    .filter(stop => stop && !driverRouteStops.some(routeStop => routeStop.id === stop.id))
+                ]}
                 now={clockNow}
                 selectedDriverId={currentUser.id}
                 selectedStopId={selectedStopId}
@@ -4838,27 +4977,8 @@ const [authError, setAuthError] = useState('');
         )}
 
         {/* SIDEBAR MAIN CONTROLS */}
-        {(!sidebarCollapsed || (currentUser.role === 'ADMIN' && activeAdminView === 'ROUTES')) && (
+        {currentUser.role === 'DRIVER' && !sidebarCollapsed && (
           <div className="admin-sidebar-controls flex-1 overflow-y-auto p-3.5 space-y-3">
-            <section className="rounded-xl border border-slate-800 bg-slate-950 p-3">
-              <h2 className="mb-2 truncate text-xs font-extrabold text-slate-200">
-                {currentUser.role === 'ADMIN' ? selectedDriver?.name || 'Select a driver' : currentUser.name}
-              </h2>
-              <div className="grid grid-cols-3 gap-2 text-[9px] font-semibold text-slate-400">
-                <div className="flex min-w-0 items-center gap-1">
-                  <Truck className="h-3.5 w-3.5 shrink-0 text-blue-400" />
-                  <span>{routeMetrics.totalKm} km</span>
-                </div>
-                <div className="flex min-w-0 items-center gap-1">
-                  <Clock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                  <span>{routeMetrics.hours}h {routeMetrics.mins}m</span>
-                </div>
-                <div className="flex min-w-0 items-center gap-1 text-emerald-400">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>{routeMetrics.completed}/{routeMetrics.total} delivered</span>
-                </div>
-              </div>
-            </section>
             {currentUser.role === 'DRIVER' && !isPreviewSession && currentUser.ownerAdminId && (
               <DirectDriverChatPanel
                 driverId={currentUser.id}
@@ -4871,65 +4991,6 @@ const [authError, setAuthError] = useState('');
             {/* ADMIN FLEET SELECTION WORKFLOW */}
             {currentUser.role === 'ADMIN' ? (
               <>
-              <div className="admin-fleet-card p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  <span>Riders</span>
-                  <span className="flex items-center gap-1.5">
-                    <span>{driversList.length}</span>
-                  <Users className="w-3.5 h-3.5 text-emerald-400" />
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 gap-1 max-h-36 overflow-y-auto">
-                  {driversList.map(d => {
-                    const isSelected = d.id === activeDriverId;
-                    const stopCount = stops.filter(s => s.assignedDriverId === d.id).length;
-
-                    return (
-                      <div key={d.id} className="flex items-center gap-1">
-                        <button
-                          onClick={() => {
-                            trackFleetRider(d.id);
-                          }}
-                          aria-label={`Open live tracking for ${d.name}`}
-                          className={`min-w-0 flex-1 p-2 rounded-lg text-left transition-all flex items-center justify-between border ${
-                            isSelected
-                              ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-bold'
-                              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                          }`}
-                        >
-                          <div className="truncate pr-2">
-                            <div className="text-xs truncate">{d.name}</div>
-                            <div className="text-[9px] text-slate-500 truncate">
-                              {d.zone} · {d.routeStatus === 'IN_PROGRESS'
-                                ? 'On journey'
-                                : d.routeStatus === 'ACCEPTED'
-                                  ? 'Route accepted'
-                                  : d.routeStatus === 'PENDING'
-                                    ? 'Route assigned'
-                                    : 'Available'}
-                            </div>
-                          </div>
-                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono font-bold ${
-                            isSelected ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
-                          }`}>
-                            {stopCount} stops
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${d.name}'s driver account`}
-                          title="Remove driver account"
-                          onClick={() => removeDriverAccount(d)}
-                          className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-300 hover:bg-rose-500/20"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
               <details className="admin-advanced-route-settings">
                 <summary>{businessBatchConsent ? 'Cross-business batches enabled' : 'Route settings'}</summary>
                 <label className="flex items-start gap-2 rounded-xl border border-sky-500/30 bg-sky-950/30 p-2.5 text-[9px] text-sky-100">
@@ -5484,6 +5545,7 @@ const [authError, setAuthError] = useState('');
                     adminId={currentUser.id}
                     currentUserId={currentUser.id}
                     role="ADMIN"
+                    peerName={activeChatDriver?.name || 'Assigned rider'}
                     request={apiRequest}
                   />
                 )}
@@ -5524,21 +5586,7 @@ const [authError, setAuthError] = useState('');
                 </p>
               )}
 
-              {activeDriverStops.length === 0 ? (
-                <div className="p-4 text-center border border-dashed border-slate-800 rounded-xl space-y-2">
-                  <MapPin className="w-6 h-6 text-slate-600 mx-auto" />
-                  <p className="text-xs text-slate-500 font-medium">No stops assigned to this route yet.</p>
-                  {currentUser.role === 'ADMIN' && (
-                    <button
-                      onClick={openAddStopModal}
-                      className="text-xs text-emerald-400 font-bold hover:underline"
-                    >
-                      + Add first manual stop
-                    </button>
-                  )}
-                </div>
-              ) : (
-                activeDriverStops.map((stop, idx) => {
+              {activeDriverStops.map((stop, idx) => {
                   const isSelected = selectedStopId === stop.id;
                   const stopNumber = stop.routeSequence ?? idx + 1;
                   const stopDistance = Number.isFinite(stop.routeDistanceKm) ? stop.routeDistanceKm : null;
@@ -5826,8 +5874,7 @@ const [authError, setAuthError] = useState('');
 
                     </div>
                   );
-                })
-              )}
+                })}
             </div>
 
           </div>
@@ -5839,6 +5886,8 @@ const [authError, setAuthError] = useState('');
         <AdminDashboard
           page={activeAdminView}
           currentUser={currentUser}
+          isDarkMode={isAdminDarkMode}
+          onToggleDarkMode={() => setIsAdminDarkMode(mode => !mode)}
           request={apiRequest}
           isPreviewSession={isPreviewSession}
           stops={stops}
@@ -5868,7 +5917,11 @@ const [authError, setAuthError] = useState('');
           profileMenu={profileMenu}
           search={dashboardSearchQuery}
           onSearchChange={setDashboardSearchQuery}
-          onStartDelivery={openDropLagSendFlow}
+          onStartDelivery={() => {
+            openDropLagSendFlow();
+            setMobileSidebarOpen(false);
+          }}
+          onOpenSupport={() => setSupportChatOpen(true)}
           onTrackDriver={(driverId, stopId) => {
             selectDriverToTrack(driverId);
             setSelectedStopId(stopId || null);
@@ -5888,6 +5941,15 @@ const [authError, setAuthError] = useState('');
           ))}
           notificationDeliveryId={dispatchNotificationDeliveryId}
           onNotificationNavigationComplete={setDispatchNotificationDeliveryId}
+          notificationSoundSettings={{
+            soundId: notificationSoundId,
+            onSoundChange: onNotificationSoundChange,
+            onEnableSound: () => void enableNotificationSound(),
+            onPreviewSound: soundId => void previewNotificationSound(soundId),
+            audioReady: notificationAudioReady,
+            audioError: notificationAudioError,
+            preferenceError: notificationPreferenceError
+          }}
         />
       ) : currentUser.role === 'ADMIN' && activeAdminView === 'LEGACY_ANALYTICS' ? (
       <main className="flex min-h-[42dvh] flex-1 flex-col overflow-y-auto bg-violet-50 p-4 text-slate-950 sm:p-6 md:min-h-0 md:p-8">
@@ -6105,7 +6167,7 @@ const [authError, setAuthError] = useState('');
             setMobileSidebarOpen(false);
           }}
           onTrackRider={(driverId, stopId) => openRiderLiveTracking(driverId, stopId)}
-          onOpenAddStop={openAddStopModal}
+          onOpenAddStop={openDropLagSendFlow}
           onOptimizeRoute={optimizeClosestToFarthest}
           onOpenRoute={launchMultiStopMapNav}
           onSelectStop={stopId => {
@@ -7108,7 +7170,8 @@ const [authError, setAuthError] = useState('');
                     </p>
                   )}
 
-                  {bookingStop && !selectedBookingRider.isOutForDelivery && (
+                  {bookingStop && selectedBookingRider.isAvailable
+                    && selectedBookingRider.activeDeliveryCount < MAX_ACTIVE_RIDER_DELIVERIES && (
                     <button
                       type="button"
                       onClick={() => requestRidersForStop(bookingStop, selectedBookingRider.id)}
@@ -7117,9 +7180,14 @@ const [authError, setAuthError] = useState('');
                       Send delivery offer
                     </button>
                   )}
-                  {selectedBookingRider.isOutForDelivery && (
+                  {bookingStop && !selectedBookingRider.isAvailable && (
                     <p className="mt-4 text-xs text-slate-500">
-                      This rider is already completing an active route.
+                      This rider is currently unavailable for new delivery offers.
+                    </p>
+                  )}
+                  {bookingStop && selectedBookingRider.activeDeliveryCount >= MAX_ACTIVE_RIDER_DELIVERIES && (
+                    <p className="mt-4 text-xs text-slate-500">
+                      This rider has reached the maximum of {MAX_ACTIVE_RIDER_DELIVERIES} active deliveries.
                     </p>
                   )}
                 </div>
@@ -7781,78 +7849,119 @@ const [authError, setAuthError] = useState('');
         </section>
       )}
       {currentUser && ['ADMIN', 'DRIVER'].includes(currentUser.role) && supportChatOpen && createPortal(
-        <div className="fixed inset-0 z-[100000] flex items-end justify-end bg-slate-950/35 p-3 sm:items-center sm:justify-center sm:p-6" onClick={() => setSupportChatOpen(false)}>
-          <div
-            className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+        <div
+          className="support-chat-backdrop"
+          data-theme={(currentUser.role === 'DRIVER' ? isDarkMode : isAdminDarkMode) ? 'dark' : 'light'}
+          onClick={() => setSupportChatOpen(false)}
+        >
+          <section
+            className="support-chat-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="support-chat-title"
             onClick={event => event.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 bg-violet-700 px-4 py-3 text-white">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-violet-100">Support</p>
-                <h3 className="text-base font-extrabold">Customer Care bot</h3>
-              </div>
-              <button type="button" onClick={() => setSupportChatOpen(false)} className="rounded-full border border-white/30 p-1.5 hover:bg-white/10" aria-label="Close support chat">
-                <XCircle className="h-4 w-4" />
+            <header className="support-chat-header">
+              <button
+                type="button"
+                className="support-chat-back-button"
+                onClick={() => setSupportChatOpen(false)}
+                aria-label="Back from Customer Care"
+              >
+                <ChevronLeft className="h-6 w-6" aria-hidden="true" />
               </button>
-            </div>
-
-            <div className="max-h-[70vh] space-y-3 overflow-y-auto bg-slate-50 p-4">
-              {activeSupportThread && (
-                <DispatchCallControls
-                  supportThreadId={activeSupportThread.id}
-                  currentUserId={currentUser.id}
-                  request={apiRequest}
-                />
-              )}
-              {(activeSupportThread?.messages || []).map(message => (
-                <div
-                  key={message.id}
-                  className={`flex ${message.sender === 'USER' ? 'justify-end' : 'justify-start'}`}
+              <span className="support-chat-avatar" aria-hidden="true">
+                <img src={brandLogo} alt="" />
+              </span>
+              <div className="support-chat-header-copy">
+                <h3 id="support-chat-title">
+                  DropLag Support
+                  <CheckCircle2 className="support-chat-verified" aria-label="Verified" />
+                </h3>
+                <span><i aria-hidden="true" />Online now</span>
+                {activeSupportThread?.caseId && (
+                  <small className="support-chat-case-copy">{activeSupportThread.caseId}</small>
+                )}
+              </div>
+              <div className="support-chat-header-actions">
+                {activeSupportThread && (
+                  <DispatchCallControls
+                    supportThreadId={activeSupportThread.id}
+                    currentUserId={currentUser.id}
+                    request={apiRequest}
+                    contactName="DropLag Support"
+                    compactLauncher
+                  />
+                )}
+                <button
+                  type="button"
+                  className="support-chat-close-button"
+                  onClick={() => setSupportChatOpen(false)}
+                  aria-label="Close support chat"
                 >
-                  <div
-                    className={`max-w-[85%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
-                      message.sender === 'USER'
-                        ? 'bg-violet-700 text-white'
-                        : 'border border-slate-200 bg-white text-slate-700'
-                    }`}
-                  >
+                  <XCircle className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+
+            <div className="support-chat-messages" role="log" aria-live="polite">
+              {(activeSupportThread?.messages || []).map(message => (
+                <div key={message.id} className={`support-chat-message-row ${message.sender === 'USER' ? 'is-outgoing' : 'is-incoming'}`}>
+                  {message.sender !== 'USER' && (
+                    <span className="support-chat-message-avatar" aria-hidden="true">
+                      <img src={brandLogo} alt="" />
+                    </span>
+                  )}
+                  <div className="support-chat-bubble">
                     {message.text}
+                    <span className="support-chat-message-meta">
+                      {message.createdAt
+                        ? new Date(message.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+                        : ''}
+                      {message.sender === 'USER' && <span className="support-chat-message-status" aria-label="Sent">✓✓</span>}
+                    </span>
                   </div>
                 </div>
               ))}
 
               {(!activeSupportThread || !activeSupportThread.messages?.length) && (
-                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-3 text-[11px] text-slate-500">
-                  Ask about login, route, tracking, or delivery issues. Every chat creates a Customer Care case automatically.
+                <div className="support-chat-message-row is-incoming">
+                  <span className="support-chat-message-avatar" aria-hidden="true">
+                    <img src={brandLogo} alt="" />
+                  </span>
+                  <div className="support-chat-bubble">
+                    <strong>Hello {currentUser.name?.split(/\s+/)[0] || 'there'} 👋</strong>
+                    <span>How can we help you today?</span>
+                    <span className="support-chat-message-meta">
+                      {new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
 
-            <form onSubmit={sendSupportMessage} className="border-t border-slate-200 bg-white p-3">
-              {supportError && <p className="mb-2 text-[10px] font-semibold text-rose-700">{supportError}</p>}
+            <form onSubmit={sendSupportMessage} className="support-chat-composer">
+              {supportError && <p className="support-chat-error" role="alert">{supportError}</p>}
               <label htmlFor="support-chat-message" className="sr-only">Support message</label>
-              <textarea
-                id="support-chat-message"
-                rows={3}
-                value={supportDraft}
-                onChange={event => setSupportDraft(event.target.value)}
-                placeholder="Describe your issue..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-800 outline-none focus:border-violet-500"
-              />
-              <div className="mt-3 flex items-center justify-between gap-2">
-                <span className="text-[10px] text-slate-500">
-                  {activeSupportThread?.caseId ? `Case ${activeSupportThread.caseId}` : 'New case'}
-                </span>
+              <div className="support-chat-composer-footer">
+                <textarea
+                  id="support-chat-message"
+                  rows={1}
+                  value={supportDraft}
+                  onChange={event => setSupportDraft(event.target.value)}
+                  placeholder="Type a message..."
+                  className="support-chat-input"
+                />
                 <button
                   type="submit"
                   disabled={supportBusy}
-                  className="rounded-xl bg-violet-700 px-3.5 py-2 text-[11px] font-extrabold text-white hover:bg-violet-800 disabled:cursor-wait disabled:opacity-60"
+                  aria-label={supportBusy ? 'Sending message' : 'Send message'}
                 >
-                  {supportBusy ? 'Sending...' : 'Send'}
+                  <ArrowUp className="h-5 w-5" aria-hidden="true" />
                 </button>
               </div>
             </form>
-          </div>
+          </section>
         </div>,
         document.body
       )}

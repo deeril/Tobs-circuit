@@ -6,6 +6,8 @@ function packageSizeRank(size) {
   }[String(size || '').toUpperCase()] || 0);
 }
 
+export const MAX_ACTIVE_RIDER_DELIVERIES = 5;
+
 export function riderCanCarryDeliveryRoute(rider, stops) {
   const totalPackages = stops.reduce((total, stop) =>
     total + Number(stop.packages ?? stop.package_count ?? 0), 0);
@@ -24,4 +26,12 @@ export function riderCanCarryDeliveryRoute(rider, stops) {
       || totalWeightKg <= maxPackageWeightKg)
     && (!requestedSize || !packageSizeRank(maxPackageSize)
       || requestedSize <= packageSizeRank(maxPackageSize));
+}
+
+export function riderCanAcceptDeliveryRoute(rider, activeStops, incomingStops) {
+  if (!Array.isArray(activeStops) || !Array.isArray(incomingStops) || incomingStops.length === 0) {
+    return false;
+  }
+  if (activeStops.length + incomingStops.length > MAX_ACTIVE_RIDER_DELIVERIES) return false;
+  return riderCanCarryDeliveryRoute(rider, [...activeStops, ...incomingStops]);
 }

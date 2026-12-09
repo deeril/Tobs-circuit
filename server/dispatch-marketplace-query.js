@@ -3,7 +3,8 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
          location.latitude AS lat, location.longitude AS lng,
          location.recorded_at AS location_updated_at,
          driver.name, driver.vehicle, driver.zone,
-         search_distance.distance_km
+         search_distance.distance_km,
+         active_route.active_delivery_count
   FROM rider_dispatch_profiles AS profile
   JOIN rider_current_locations AS location
     ON location.rider_id = profile.rider_id
@@ -22,6 +23,17 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
     LIMIT 1
   ) AS driver ON TRUE
   CROSS JOIN LATERAL (
+    SELECT COUNT(DISTINCT assignment.delivery_id)::integer AS active_delivery_count
+    FROM delivery_assignments AS assignment
+    JOIN dispatch_deliveries AS active_delivery
+      ON active_delivery.delivery_id = assignment.delivery_id
+     AND active_delivery.business_id = assignment.business_id
+    WHERE assignment.rider_id = profile.rider_id
+      AND assignment.status = 'ACTIVE'
+      AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED',
+        'DELIVERY_FAILED', 'CANCELLED')
+  ) AS active_route ON TRUE
+  CROSS JOIN LATERAL (
     SELECT MIN(6371 * 2 * ASIN(SQRT(
       POWER(SIN(RADIANS(location.latitude - center.latitude) / 2), 2)
       + COS(RADIANS(center.latitude)) * COS(RADIANS(location.latitude))
@@ -34,10 +46,44 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
     WHERE center.enabled = TRUE
   ) AS search_distance
   WHERE profile.is_active = TRUE AND profile.is_available = TRUE
+    AND active_route.active_delivery_count < 5
     AND ($5::boolean = TRUE OR $6::boolean = TRUE)
-    AND NOT EXISTS (
-      SELECT 1 FROM delivery_assignments AS assignment
-      WHERE assignment.rider_id = profile.rider_id AND assignment.status = 'ACTIVE'
+    AND (
+      NOT EXISTS (
+        SELECT 1
+        FROM delivery_assignments AS assignment
+        JOIN dispatch_deliveries AS active_delivery
+          ON active_delivery.delivery_id = assignment.delivery_id
+         AND active_delivery.business_id = assignment.business_id
+        WHERE assignment.rider_id = profile.rider_id
+          AND assignment.status = 'ACTIVE'
+          AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED',
+            'DELIVERY_FAILED', 'CANCELLED')
+          AND active_delivery.business_id <> $7
+      )
+      OR (
+        profile.accepts_cross_business_batches = TRUE
+        AND EXISTS (
+          SELECT 1 FROM dispatch_business_batch_preferences AS preference
+          WHERE preference.business_id = $7
+            AND preference.allows_cross_business_batch = TRUE
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM delivery_assignments AS assignment
+          JOIN dispatch_deliveries AS active_delivery
+            ON active_delivery.delivery_id = assignment.delivery_id
+           AND active_delivery.business_id = assignment.business_id
+          LEFT JOIN dispatch_business_batch_preferences AS preference
+            ON preference.business_id = active_delivery.business_id
+          WHERE assignment.rider_id = profile.rider_id
+            AND assignment.status = 'ACTIVE'
+            AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED',
+              'DELIVERY_FAILED', 'CANCELLED')
+            AND active_delivery.business_id <> $7
+            AND COALESCE(preference.allows_cross_business_batch, FALSE) = FALSE
+        )
+      )
     )
     AND search_distance.distance_km <= 5
   ORDER BY search_distance.distance_km, profile.rider_id

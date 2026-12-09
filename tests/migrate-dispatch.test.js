@@ -89,6 +89,21 @@ test('delivery code encryption migration is registered and transaction-wrapped',
   assert.match(body, /ADD COLUMN code_auth_tag TEXT/);
 });
 
+test('multiple active rider assignments migration removes the rider-wide unique index', async () => {
+  const migration = migrations.find(item => item.id === '20261206_01');
+  assert.deepEqual(migration, {
+    id: '20261206_01',
+    file: '20261206_01_allow_multiple_active_rider_assignments.sql',
+    tables: [],
+    columns: [],
+    verifySchema: false
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  const body = extractMigrationBody(sql, migration.id);
+  assert.match(body, /DROP INDEX IF EXISTS delivery_one_active_assignment_per_rider_idx/);
+  assert.match(body, /CREATE INDEX IF NOT EXISTS delivery_active_assignments_rider_idx/);
+});
+
 test('multi-stop waypoint migration allows a route address with no package assigned directly to it', async () => {
   const migration = migrations.find(item => item.id === '20261127_02');
   const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
@@ -114,7 +129,8 @@ test('dispatch migration files have supported transaction wrappers', async () =>
     '20261127_01_enable_same_business_multi_stop_trips.sql',
     '20261127_02_allow_zero_package_multi_stop_waypoints.sql',
     '20261127_03_delivery_verification_codes.sql',
-    '20261127_04_delivery_verification_code_encryption.sql'
+    '20261127_04_delivery_verification_code_encryption.sql',
+    '20261206_01_allow_multiple_active_rider_assignments.sql'
   ]) {
     const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
     assert.ok(extractMigrationBody(sql, file).length > 0);

@@ -112,6 +112,36 @@ describe('server route registration', () => {
     );
   });
 
+  it('identifies the specific missing driver onboarding details', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    const application = {
+      fullName: 'Test Rider',
+      identityType: 'NIN',
+      identityNumber: '',
+      motherName: 'Mother Name',
+      fatherName: 'Father Name',
+      phone: '+2348012345678',
+      nextOfKinName: 'Next Of Kin',
+      nextOfKinPhone: '+2348098765432',
+      nextOfKinIdentityType: 'NIN',
+      nextOfKinIdentityNumber: '10987654321',
+      residentialAddress: 'Lagos, Nigeria',
+      zone: 'Lagos',
+      nextOfKinConsent: true,
+      dataNoticeAccepted: true,
+      termsAccepted: true,
+      termsVersion: 'tobs-driver-rider-terms-2026-11-16-v1',
+      dataNoticeVersion: 'tobs-driver-data-notice-2026-11-16-v1',
+      driverPhoto: png,
+      nextOfKinPhoto: ''
+    };
+
+    const error = validateDriverApplication(application, 'BICYCLE');
+
+    assert.match(error, /valid NIN \(11 digits\) or passport number/);
+    assert.match(error, /valid next-of-kin photo/);
+  });
+
   it('links completed deliveries to a rider in the owning business and rejects active assignments', () => {
     const adminId = 'history-admin';
     const rider = { id: 'history-rider', role: 'DRIVER', ownerAdminId: adminId };

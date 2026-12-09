@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, Maximize2, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronLeft, Maximize2, Send, X } from 'lucide-react';
+import brandLogo from './assets/droplag-logo.png';
 import DispatchCallControls from './DispatchCallControls.jsx';
 import { createRealtimeSocket } from './realtime-socket.js';
 
@@ -9,22 +11,32 @@ export default function DeliveryChatPanel({
   request,
   autoOpen = false,
   fullPage = false,
-  conversationTitle = 'Delivery chat'
+  fullScreenOnOpen = false,
+  onClose,
+  conversationTitle = 'Delivery chat',
+  isDarkMode = false
 }) {
   const [open, setOpen] = useState(autoOpen);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(autoOpen && fullScreenOnOpen);
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const listRef = useRef(null);
   const pendingMessageRef = useRef(null);
+  const callContactName = conversationTitle.replace(/^Chat with\s+/i, '');
 
   useEffect(() => {
     if (!expanded) return undefined;
     const previousOverflow = document.body.style.overflow;
     const handleKeyDown = event => {
-      if (event.key === 'Escape') setExpanded(false);
+      if (event.key === 'Escape') {
+        setExpanded(false);
+        if (fullScreenOnOpen) {
+          setOpen(false);
+          onClose?.();
+        }
+      }
     };
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', handleKeyDown);
@@ -32,7 +44,7 @@ export default function DeliveryChatPanel({
       document.body.style.overflow = previousOverflow;
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [expanded]);
+  }, [expanded, fullScreenOnOpen, onClose]);
 
   useEffect(() => {
     pendingMessageRef.current = null;
@@ -113,44 +125,74 @@ export default function DeliveryChatPanel({
   const unreadCount = messages.filter(message =>
     message.sender_id !== currentUserId && !message.read_at
   ).length;
+  const closeExpanded = () => {
+    setExpanded(false);
+    setOpen(false);
+    onClose?.();
+  };
 
-  return (
+  const panel = (
     <section
       className={expanded
-        ? 'delivery-chat-expanded'
+        ? 'delivery-chat-expanded support-chat-panel'
         : fullPage
           ? 'delivery-chat-panel-full-page'
           : 'delivery-chat-panel'}
+      data-theme={isDarkMode ? 'dark' : 'light'}
       role={expanded ? 'dialog' : undefined}
       aria-modal={expanded ? 'true' : undefined}
       aria-label={expanded ? conversationTitle : undefined}
     >
       {expanded ? (
-        <header className="delivery-chat-expanded-header">
-          <button type="button" onClick={() => setExpanded(false)} aria-label="Back to conversation">
-            <ChevronLeft size={22} />
-          </button>
-          <div>
-            <span>Delivery conversation</span>
-            <strong>{conversationTitle}</strong>
-          </div>
+        <header className="delivery-chat-expanded-header support-chat-header">
           <button
             type="button"
+            className="support-chat-back-button"
             onClick={() => {
-              setExpanded(false);
-              setOpen(false);
+              if (fullScreenOnOpen) closeExpanded();
+              else setExpanded(false);
             }}
-            aria-label="Close chat"
+            aria-label="Back from chat"
           >
-            <X size={20} />
+            <ChevronLeft size={22} />
           </button>
+          <span className="support-chat-avatar" aria-hidden="true">
+            <img src={brandLogo} alt="" />
+          </span>
+          <div className="support-chat-header-copy">
+            <h3>{conversationTitle}</h3>
+            <span><i aria-hidden="true" />Private delivery chat</span>
+          </div>
+          <div className="support-chat-header-actions">
+            <DispatchCallControls
+              deliveryId={deliveryId}
+              currentUserId={currentUserId}
+              request={request}
+              contactName={callContactName}
+              compactLauncher
+            />
+            {unreadCount > 0 && <span className="support-chat-case">{unreadCount} unread</span>}
+            <button type="button" className="support-chat-close-button" onClick={closeExpanded} aria-label="Close chat">
+              <X size={20} />
+            </button>
+          </div>
         </header>
       ) : fullPage ? (
         <div className="delivery-chat-panel-header">
-          <span className="delivery-chat-panel-title">{conversationTitle}</span>
-          <span className="delivery-chat-private-badge">
-            {unreadCount ? `${unreadCount} unread` : 'Private chat'}
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(true);
+              setExpanded(true);
+            }}
+            className="delivery-chat-toggle"
+            aria-label={`Open ${conversationTitle}`}
+          >
+            <span className="delivery-chat-panel-title">{conversationTitle}</span>
+            <span className="delivery-chat-private-badge">
+              {unreadCount ? `${unreadCount} unread` : 'Private chat'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -193,27 +235,63 @@ export default function DeliveryChatPanel({
       )}
       {open && (
         <>
-          <DispatchCallControls
-            deliveryId={deliveryId}
-            currentUserId={currentUserId}
-            request={request}
-          />
+          {!expanded && (
+            <DispatchCallControls
+              deliveryId={deliveryId}
+              currentUserId={currentUserId}
+              request={request}
+              contactName={callContactName}
+            />
+          )}
           <div
             ref={listRef}
             aria-live="polite"
-            className={`mt-3 space-y-2 overflow-y-auto rounded-xl bg-slate-50 p-2 ${
-              expanded
-                ? 'delivery-chat-messages-expanded'
-                : fullPage
-                  ? 'delivery-chat-messages-full-page'
-                  : 'max-h-56'
-            }`}
+            role={expanded ? 'log' : undefined}
+            className={expanded
+              ? 'support-chat-messages delivery-chat-messages-expanded'
+              : `mt-3 space-y-2 overflow-y-auto rounded-xl bg-slate-50 p-2 ${fullPage ? 'delivery-chat-messages-full-page' : 'max-h-56'}`}
           >
             {messages.length === 0 && (
-              <p className="py-4 text-center text-[10px] text-slate-500">No messages yet.</p>
+              expanded
+                ? (
+                  <div className="support-chat-message-row is-incoming">
+                    <span className="support-chat-message-avatar" aria-hidden="true">
+                      <img src={brandLogo} alt="" />
+                    </span>
+                    <div className="support-chat-bubble">
+                      No messages yet. Send a message to start the conversation.
+                    </div>
+                  </div>
+                )
+                : <p className="py-4 text-center text-[10px] text-slate-500">No messages yet.</p>
             )}
             {messages.map(message => {
               const ownMessage = message.sender_id === currentUserId;
+              if (expanded) {
+                return (
+                  <div
+                    key={message.message_id}
+                    className={`support-chat-message-row ${ownMessage ? 'is-outgoing' : 'is-incoming'}`}
+                  >
+                    {!ownMessage && (
+                      <span className="support-chat-message-avatar" aria-hidden="true">
+                        <img src={brandLogo} alt="" />
+                      </span>
+                    )}
+                    <div className="support-chat-bubble">
+                      {message.body}
+                      <span className="support-chat-message-meta">
+                        {new Date(message.sent_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                        {ownMessage && (
+                          <span className="support-chat-message-status" aria-label={message.read_at ? 'Read' : 'Sent'}>
+                            {message.read_at ? '✓✓' : message.delivered_at ? '✓✓' : '✓'}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <article
                   key={message.message_id}
@@ -230,26 +308,52 @@ export default function DeliveryChatPanel({
               );
             })}
           </div>
-          {error && <p role="alert" className="mt-2 text-[9px] text-rose-700">{error}</p>}
-          <form onSubmit={send} className="mt-2 flex gap-2">
-            <input
-              aria-label="Message"
-              maxLength={2000}
-              value={draft}
-              onChange={event => setDraft(event.target.value)}
-              placeholder="Send a delivery update"
-              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-2 text-[10px] text-slate-900"
-            />
-            <button
-              type="submit"
-              disabled={sending || !draft.trim()}
-              className="rounded-lg bg-violet-700 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50"
-            >
-              {sending ? 'Sending' : 'Send'}
-            </button>
+          {error && <p role="alert" className={expanded ? 'support-chat-error' : 'mt-2 text-[9px] text-rose-700'}>{error}</p>}
+          <form onSubmit={send} className={expanded ? 'support-chat-composer' : 'mt-2 flex gap-2'}>
+            {expanded ? (
+              <>
+                <label htmlFor={`delivery-chat-${deliveryId}`} className="sr-only">Message</label>
+                <div className="support-chat-composer-footer">
+                  <textarea
+                    id={`delivery-chat-${deliveryId}`}
+                    rows={1}
+                    aria-label="Message"
+                    maxLength={2000}
+                    value={draft}
+                    onChange={event => setDraft(event.target.value)}
+                    placeholder="Type a message..."
+                    className="support-chat-input"
+                  />
+                  <button type="submit" disabled={sending || !draft.trim()} aria-label={sending ? 'Sending message' : 'Send message'}>
+                    <span className="sr-only">{sending ? 'Sending' : 'Send'}</span>
+                    <Send size={18} aria-hidden="true" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <input
+                  aria-label="Message"
+                  maxLength={2000}
+                  value={draft}
+                  onChange={event => setDraft(event.target.value)}
+                  placeholder="Send a delivery update"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-2 text-[10px] text-slate-900"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !draft.trim()}
+                  className="rounded-lg bg-violet-700 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50"
+                >
+                  {sending ? 'Sending' : 'Send'}
+                </button>
+              </>
+            )}
           </form>
         </>
       )}
     </section>
   );
+
+  return expanded ? createPortal(panel, document.body) : panel;
 }

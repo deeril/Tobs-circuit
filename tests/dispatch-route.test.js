@@ -4,7 +4,11 @@ import {
   buildRiderRoutePlan,
   orderStopsByPickupAndDelivery
 } from '../src/dispatch-geo.js';
-import { riderCanCarryDeliveryRoute } from '../server/dispatch-route-capacity.js';
+import {
+  MAX_ACTIVE_RIDER_DELIVERIES,
+  riderCanAcceptDeliveryRoute,
+  riderCanCarryDeliveryRoute
+} from '../server/dispatch-route-capacity.js';
 import { hasActiveRiderAssignment } from '../server/dispatch-assignments.js';
 
 const distance = (fromLat, fromLng, toLat, toLng) =>
@@ -99,6 +103,30 @@ test('checks package count and weight against whole-trip totals', () => {
     maxPackageWeightKg: 3,
     maxPackageSize: 'MEDIUM'
   }, stops), false);
+});
+
+test('allows additional active deliveries only within the stop and rider capacity limits', () => {
+  const rider = {
+    maxPackageCount: 5,
+    maxPackageWeightKg: 20,
+    maxPackageSize: 'LARGE'
+  };
+  const activeStops = Array.from({ length: MAX_ACTIVE_RIDER_DELIVERIES - 1 }, (_, index) => ({
+    id: `active-${index}`,
+    packages: 1,
+    packageWeightKg: 2,
+    packageSize: 'SMALL'
+  }));
+  const incomingStop = {
+    id: 'incoming',
+    packages: 1,
+    packageWeightKg: 2,
+    packageSize: 'MEDIUM'
+  };
+
+  assert.equal(riderCanAcceptDeliveryRoute(rider, activeStops, [incomingStop]), true);
+  assert.equal(riderCanAcceptDeliveryRoute(rider, [...activeStops, incomingStop], [incomingStop]), false);
+  assert.equal(riderCanAcceptDeliveryRoute({ ...rider, maxPackageCount: 4 }, activeStops, [incomingStop]), false);
 });
 
 test('counts trip packages once across multiple delivery waypoints', () => {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  getCurrentLocationZoom,
   getLocalMapZoom,
   getRiderMarkerInitial,
   getRiderMarkerState,
@@ -38,6 +39,13 @@ test('default map zoom keeps a 10 km local radius visible at common screen sizes
     assert.ok(visibleDiameterKm >= 19.9, `${viewport.name} should show a 20 km local diameter`);
     assert.ok(visibleDiameterKm < 20.1, `${viewport.name} should use the local viewing area`);
   }
+});
+
+test('current-location camera zooms in to street level without zooming out further', () => {
+  assert.equal(getCurrentLocationZoom(10), 16);
+  assert.equal(getCurrentLocationZoom(16), 16);
+  assert.equal(getCurrentLocationZoom(18), 18);
+  assert.equal(getCurrentLocationZoom(Number.NaN), 16);
 });
 
 test('preview and active riders get marker states without treating fixtures as live GPS', () => {
