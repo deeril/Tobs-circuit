@@ -4018,7 +4018,20 @@ const [authError, setAuthError] = useState('');
     />
   ) : null;
 
-  if (!credentialsReady) return null;
+  if (!credentialsReady) {
+    return (
+      <main
+        className="grid min-h-screen place-items-center bg-slate-950 px-6 text-center text-slate-100"
+        role="status"
+        aria-live="polite"
+      >
+        <div>
+          <img src={BRAND_LOGO_URL} alt="DropLag" className="mx-auto mb-4 h-16 w-auto object-contain" />
+          <p className="text-sm font-semibold text-slate-300">Connecting to DropLag...</p>
+        </div>
+      </main>
+    );
+  }
 
   if (!currentUser) {
     return (

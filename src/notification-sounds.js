@@ -7,8 +7,8 @@ export const NOTIFICATION_SOUND_OPTIONS = [
 ];
 
 const STORAGE_PREFIX = 'droplag.notification-sound.';
-const NOTIFICATION_TONE_GAIN = 0.72;
-const RINGBACK_TONE_GAIN = 0.48;
+const NOTIFICATION_TONE_GAIN = 0.85;
+const RINGBACK_TONE_GAIN = 0.68;
 
 function vibrateForNotification(pattern) {
   if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;

@@ -1769,11 +1769,10 @@ app.use('/api', (request, response, next) => {
   response.setHeader('Cache-Control', 'private, no-store');
   next();
 });
-app.use('/api', persistentApiState);
-
 app.get('/api/health', (request, response) => {
   response.json({ ok: true, storage: usesDatabase ? 'postgres' : 'local-json' });
 });
+app.use('/api', persistentApiState);
 app.use((request, response, next) => {
   const cookieHeader = request.headers.cookie || '';
   request.cookies = Object.fromEntries(cookieHeader.split(';').filter(Boolean).map(part => {

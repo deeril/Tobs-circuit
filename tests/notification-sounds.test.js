@@ -36,7 +36,7 @@ test('notification preview schedules audible tones on a running audio context', 
   playNotificationSound(audioContext, 'bell');
 
   assert.deepEqual(frequencies, [1046, 1318]);
-  assert.deepEqual(gainLevels, [0.72, 0.72]);
+  assert.deepEqual(gainLevels, [0.85, 0.85]);
 });
 
 test('outgoing call ringback repeats until its cleanup function is called', () => {
@@ -44,6 +44,7 @@ test('outgoing call ringback repeats until its cleanup function is called', () =
   const frequencies = [];
   const oscillatorStops = [];
   const clearedIntervals = [];
+  const gainLevels = [];
   let intervalCallback;
   let intervalDelay;
   globalThis.window = {
@@ -72,7 +73,7 @@ test('outgoing call ringback repeats until its cleanup function is called', () =
       return {
         gain: {
           setValueAtTime() {},
-          linearRampToValueAtTime() {},
+          linearRampToValueAtTime(value) { gainLevels.push(value); },
           exponentialRampToValueAtTime() {}
         },
         connect() {}
@@ -83,6 +84,7 @@ test('outgoing call ringback repeats until its cleanup function is called', () =
   try {
     const stopRinging = startCallRingingTone(audioContext);
     assert.deepEqual(frequencies, [440, 480]);
+    assert.deepEqual(gainLevels, [0.68, 0.68]);
     assert.equal(intervalDelay, 3_000);
 
     intervalCallback();
