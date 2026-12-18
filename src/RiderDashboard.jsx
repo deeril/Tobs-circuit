@@ -250,7 +250,7 @@ function RiderDashboard({
     let active = true;
     let refreshing = false;
     const refresh = async () => {
-      if (refreshing) return;
+      if (refreshing || document.visibilityState === 'hidden') return;
       refreshing = true;
       try {
         const { notifications: latestNotifications = [] } = await request('/api/dispatch/notifications');
@@ -280,9 +280,11 @@ function RiderDashboard({
       }
     };
     refresh();
-    const intervalId = window.setInterval(refresh, 8_000);
+    document.addEventListener('visibilitychange', refresh);
+    const intervalId = window.setInterval(refresh, 12_000);
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', refresh);
       window.clearInterval(intervalId);
     };
   }, [currentUser?.id, isPreviewSession, notificationSoundsEnabled, playSelectedNotificationSound, request]);

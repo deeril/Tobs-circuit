@@ -5,19 +5,19 @@ import bicycleDeliveryImage from './assets/droplag-cargo-bicycle.png';
 import motorcycleDeliveryImage from './assets/droplag-delivery-rider.png';
 import carDeliveryImage from './assets/droplag-orange-car.png';
 import IntroScreen from './IntroScreen.jsx';
-import AdminDashboard from './AdminDashboard.jsx';
 import { ADMIN_NAV_ITEMS } from './adminNavigation.js';
 import SuperAdminDashboard from './SuperAdminDashboard.jsx';
 const CustomerCareDashboard = lazy(() => import('./CustomerCareDashboard.jsx'));
+const AdminDashboard = lazy(() => import('./AdminDashboard.jsx'));
+const RiderDashboard = lazy(() => import('./RiderDashboard.jsx'));
+const MobileDispatchRouteUi = lazy(() => import('./MobileDispatchRouteUi.jsx'));
 import DeliveryChatPanel from './DeliveryChatPanel.jsx';
 import DirectDriverChatPanel from './DirectDriverChatPanel.jsx';
 import DispatchCallControls from './DispatchCallControls.jsx';
-import MobileDispatchRouteUi from './MobileDispatchRouteUi.jsx';
 import driverTermsText from './driver-terms.md?raw';
 import { applyBusinessRiderLocation } from './dispatch-map-state.js';
 import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
-import RiderDashboard from './RiderDashboard.jsx';
 import { getGeolocationFailure } from './rider-dashboard-utils.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 import {
@@ -143,6 +143,47 @@ const DRIVER_REGISTRATION_VEHICLES = [
 ];
 let csrfTokenCache = '';
 let csrfTokenRequest = null;
+const SESSION_USER_CACHE_KEY = 'droplag_cached_session_user';
+
+function readCachedJson(key, fallback) {
+  try {
+    const value = localStorage.getItem(key);
+    return value ? JSON.parse(value) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeCachedJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage can be unavailable in private or restricted browser contexts.
+  }
+}
+
+function cacheSessionUser(user) {
+  writeCachedJson(SESSION_USER_CACHE_KEY, user ? {
+    id: user.id,
+    role: user.role,
+    name: user.name,
+    orgName: user.orgName,
+    status: user.status,
+    driverProfileComplete: user.driverProfileComplete
+  } : null);
+}
+
+function readCachedSessionUser() {
+  const user = readCachedJson(SESSION_USER_CACHE_KEY, null);
+  return user && typeof user.id === 'string'
+    && ['ADMIN', 'DRIVER', 'CUSTOMER_CARE'].includes(user.role)
+    ? user
+    : null;
+}
+
+function isAppVisible() {
+  return document.visibilityState !== 'hidden';
+}
 
 function readImageAsDataUrl(file, label) {
   if (typeof Blob === 'undefined' || !(file instanceof Blob)) {
@@ -696,7 +737,7 @@ function RoutePlannerApp() {
   const invitationToken = invitationParams.get('invite') || '';
   const passwordResetToken = invitationParams.get('reset') || '';
   const [activePasswordResetToken, setActivePasswordResetToken] = useState(passwordResetToken);
-  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUser, setCurrentUser] = useState(readCachedSessionUser);
   const [notificationSettingsByUser, setNotificationSettingsByUser] = useState({});
   const currentNotificationSettings = notificationSettingsByUser[currentUser?.id] || {};
   const notificationSoundId = currentNotificationSettings.soundId || getSavedNotificationSound(currentUser?.id);
@@ -724,7 +765,9 @@ function RoutePlannerApp() {
     return saved ? JSON.parse(saved).filter(stop => !DEMO_STOP_IDS.has(stop.id)) : [];
   });
   const [routeDataReady, setRouteDataReady] = useState(false);
-  const [credentialsReady, setCredentialsReady] = useState(false);
+  const [credentialsReady, setCredentialsReady] = useState(() =>
+    Boolean(readCachedSessionUser())
+  );
   const [showBrandSplash, setShowBrandSplash] = useState(true);
   const [logoUploadError, setLogoUploadError] = useState('');
 
@@ -813,11 +856,15 @@ const [authError, setAuthError] = useState('');
         if (!cancelled) {
           if (user.role === 'ADMIN') setActiveAdminView('OVERVIEW');
           setCurrentUser(user);
+          cacheSessionUser(user);
         }
       } catch (error) {
         if (!IS_GITHUB_PAGES_DEMO && error.message !== 'No active session.') {
           console.error('Could not restore the signed-in session:', error);
           if (!cancelled) setAuthError(`Account service unavailable: ${error.message}`);
+        } else if (error.message === 'No active session.' && !cancelled) {
+          setCurrentUser(null);
+          cacheSessionUser(null);
         }
       } finally {
         if (!cancelled) setCredentialsReady(true);
@@ -864,7 +911,10 @@ const [authError, setAuthError] = useState('');
   useEffect(() => {
     if (!currentUser?.id || isPreviewSession || currentUser.role === 'CUSTOMER_CARE') return undefined;
     let cancelled = false;
+    let refreshing = false;
     const refreshAccountData = async () => {
+      if (!isAppVisible() || refreshing) return;
+      refreshing = true;
       try {
         const [accountData, routeData] = await Promise.all([
           apiRequest('/api/users'),
@@ -880,25 +930,29 @@ const [authError, setAuthError] = useState('');
       } catch (error) {
         console.error('Could not refresh account data:', error);
         if (!cancelled) setAuthError(`Account data could not be loaded: ${error.message}`);
+      } finally {
+        refreshing = false;
       }
     };
     refreshAccountData();
-    const refreshInterval = window.setInterval(refreshAccountData, 10_000);
+    document.addEventListener('visibilitychange', refreshAccountData);
+    const refreshInterval = window.setInterval(refreshAccountData, 15_000);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', refreshAccountData);
       window.clearInterval(refreshInterval);
     };
   }, [currentUser?.id, currentUser?.role, isPreviewSession]);
 
   useEffect(() => {
-    if (!currentUser?.id || !['ADMIN', 'DRIVER'].includes(currentUser.role) || isPreviewSession) {
+    if (!currentUser?.id || currentUser.role !== 'ADMIN' || isPreviewSession) {
       setDispatchNotifications([]);
       return undefined;
     }
     let active = true;
     let refreshing = false;
     const refresh = async () => {
-      if (refreshing) return;
+      if (refreshing || !isAppVisible()) return;
       refreshing = true;
       try {
         const { notifications } = await apiRequest('/api/dispatch/notifications');
@@ -935,9 +989,11 @@ const [authError, setAuthError] = useState('');
       }
     };
     refresh();
-    const intervalId = window.setInterval(refresh, 5_000);
+    document.addEventListener('visibilitychange', refresh);
+    const intervalId = window.setInterval(refresh, 10_000);
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', refresh);
       window.clearInterval(intervalId);
     };
   }, [currentUser?.id, currentUser?.role, isPreviewSession, notificationSoundId, updateNotificationSetting]);
@@ -965,7 +1021,10 @@ const [authError, setAuthError] = useState('');
     }
 
     let cancelled = false;
+    let refreshing = false;
     const refreshDeliveryOffers = async () => {
+      if (!isAppVisible() || refreshing) return;
+      refreshing = true;
       try {
         const { offers } = await apiRequest('/api/delivery-offers');
         if (cancelled) return;
@@ -1004,13 +1063,17 @@ const [authError, setAuthError] = useState('');
       } catch (error) {
         console.error('Could not refresh delivery offers:', error);
         if (!cancelled) setDeliveryOfferError(`Delivery offers could not be refreshed: ${error.message}`);
+      } finally {
+        refreshing = false;
       }
     };
 
     refreshDeliveryOffers();
-    const refreshInterval = window.setInterval(refreshDeliveryOffers, 3_000);
+    document.addEventListener('visibilitychange', refreshDeliveryOffers);
+    const refreshInterval = window.setInterval(refreshDeliveryOffers, 5_000);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', refreshDeliveryOffers);
       window.clearInterval(refreshInterval);
     };
   }, [currentUser?.id, currentUser?.role, isPreviewSession]);
@@ -1056,7 +1119,7 @@ const [authError, setAuthError] = useState('');
     let cancelled = false;
     let refreshing = false;
     const refreshMapRiders = async () => {
-      if (refreshing) return;
+      if (refreshing || !isAppVisible()) return;
       refreshing = true;
       try {
         const { riders } = await apiRequest('/api/dispatch/map-riders');
@@ -1072,9 +1135,11 @@ const [authError, setAuthError] = useState('');
     };
 
     refreshMapRiders();
-    const refreshInterval = window.setInterval(refreshMapRiders, 5_000);
+    document.addEventListener('visibilitychange', refreshMapRiders);
+    const refreshInterval = window.setInterval(refreshMapRiders, 15_000);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', refreshMapRiders);
       window.clearInterval(refreshInterval);
     };
   }, [currentUser?.id, currentUser?.role, isPreviewSession]);
@@ -1471,7 +1536,7 @@ const [authError, setAuthError] = useState('');
     let cancelled = false;
     let refreshing = false;
     const refreshMarketplace = async () => {
-      if (refreshing) return;
+      if (refreshing || !isAppVisible()) return;
       refreshing = true;
       try {
         const { drivers } = await apiRequest(`/api/marketplace/drivers?${marketplaceQueryString}`);
@@ -1487,9 +1552,11 @@ const [authError, setAuthError] = useState('');
       }
     };
     refreshMarketplace();
-    const intervalId = window.setInterval(refreshMarketplace, 10_000);
+    document.addEventListener('visibilitychange', refreshMarketplace);
+    const intervalId = window.setInterval(refreshMarketplace, 15_000);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', refreshMarketplace);
       window.clearInterval(intervalId);
     };
   }, [
@@ -2023,6 +2090,7 @@ const [authError, setAuthError] = useState('');
       }
       if (user.role === 'DRIVER') setShowDeliveryTypePicker(false);
       setCurrentUser(user);
+      cacheSessionUser(user);
       setAuthError('');
       setLoginForm({ email: '', password: '' });
       if (user.role === 'DRIVER') setActiveDriverId(user.id);
@@ -2085,6 +2153,7 @@ const [authError, setAuthError] = useState('');
         }));
         setCurrentUser(user);
       }
+      cacheSessionUser(user);
       setRegisterForm(previous => ({ ...previous, password: '' }));
       setConfirmPassword('');
       setAuthError('');
@@ -2205,6 +2274,7 @@ const [authError, setAuthError] = useState('');
       }
     }
     setCurrentUser(null);
+    cacheSessionUser(null);
     setUsers([]);
     setDriverApplicationForm(EMPTY_DRIVER_APPLICATION);
     setPayoutForm({ bankName: '', bankAccountNumber: '' });
@@ -4771,6 +4841,7 @@ const [authError, setAuthError] = useState('');
       className={`app-shell ${currentUser.role === 'ADMIN' ? 'admin-dashboard' : 'driver-dashboard'} ${currentUser.role === 'ADMIN' && activeAdminView === 'ROUTES' ? 'is-route-planner' : ''} ${(currentUser.role === 'DRIVER' && isDarkMode) || (currentUser.role === 'ADMIN' && isAdminDarkMode) ? 'is-dark-mode' : ''} flex h-dvh min-h-0 w-full flex-col overflow-y-auto bg-slate-950 font-sans text-slate-100 ${currentUser.role === 'DRIVER' ? 'select-text' : 'select-none'} md:flex-row md:overflow-hidden`}
     >
       {currentUser.role === 'DRIVER' ? (
+        <Suspense fallback={<main className="grid h-dvh w-full place-items-center bg-slate-950 text-sm font-bold text-slate-300">Loading rider dashboard…</main>}>
         <RiderDashboard
           currentUser={currentUser}
           isDarkMode={isDarkMode}
@@ -4855,6 +4926,7 @@ const [authError, setAuthError] = useState('');
           }}
           onOpenNavigation={stop => launchSingleStopMapNav(stop)}
         />
+        </Suspense>
       ) : (
       <>
       {currentUser.role === 'ADMIN' && mobileSidebarOpen && (
@@ -5883,6 +5955,7 @@ const [authError, setAuthError] = useState('');
       </div>
 
       {!showDeliveryTypePicker && (currentUser.role === 'ADMIN' && activeAdminView !== 'ROUTES' ? (
+        <Suspense fallback={<main className="grid h-dvh w-full place-items-center bg-violet-50 text-sm font-bold text-violet-950">Loading admin dashboard…</main>}>
         <AdminDashboard
           page={activeAdminView}
           currentUser={currentUser}
@@ -5951,6 +6024,7 @@ const [authError, setAuthError] = useState('');
             preferenceError: notificationPreferenceError
           }}
         />
+        </Suspense>
       ) : currentUser.role === 'ADMIN' && activeAdminView === 'LEGACY_ANALYTICS' ? (
       <main className="flex min-h-[42dvh] flex-1 flex-col overflow-y-auto bg-violet-50 p-4 text-slate-950 sm:p-6 md:min-h-0 md:p-8">
         <div className="mx-auto w-full max-w-6xl space-y-5">
@@ -6134,6 +6208,7 @@ const [authError, setAuthError] = useState('');
       </div>
       {currentUser.role === 'ADMIN'
         && activeAdminView === 'ROUTES' && (
+        <Suspense fallback={<main className="grid h-dvh w-full place-items-center bg-slate-950 text-sm font-bold text-slate-300">Loading route planner…</main>}>
         <MobileDispatchRouteUi
           currentUser={currentUser}
           visible={!showDeliveryTypePicker && !showAddStopModal && !showDeliveryMap}
@@ -6179,6 +6254,7 @@ const [authError, setAuthError] = useState('');
             launchSingleStopMapNav(stop);
           }}
         />
+        </Suspense>
       )}
       </>
       ))}

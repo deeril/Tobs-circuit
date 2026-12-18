@@ -6,6 +6,10 @@ A React and Vite fleet-dispatch dashboard with self-service driver onboarding, p
 
 The admin workspace opens to an overview of recorded deliveries, performance trends, mapped delivery destinations, driver availability, and timestamped activity. Deliveries can be searched, filtered, paginated, and reviewed from the dashboard. The sidebar links to the existing Route Planner and Live Tracking views; Customers, Fleet Management, Payments, and Settings are navigation placeholders for later phases. Driver map markers are shown only for fresh GPS updates shared by drivers. Maps use MapLibre GL JS with OpenFreeMap/OpenStreetMap data and do not require a map-provider key.
 
+### Mobile loading and network behavior
+
+The app validates the signed-in session with the API on every page load. To avoid a blank screen while that request is in flight, it may render a cached, minimal account label immediately; this cache is not authentication, and API authorization remains server-side. Admin, rider, and route-planner dashboard bundles load on demand. Initial account and route data are requested together. Live rider locations use the authenticated WebSocket plus a 15-second polling refresh; polling pauses while the tab is hidden. Delivery offers refresh every 5 seconds, admin notifications every 10 seconds, rider notifications every 12 seconds, account/routes every 15 seconds, and nearby marketplace results every 15 seconds. Refreshes run immediately when the app returns to the foreground. Use the deployed HTTPS app on mobile and keep the tab open for live GPS and updates; mobile browsers may suspend background tabs.
+
 ## Super Admin and Customer Care
 
 The Super Admin dashboard is available at `https://tobs-circuit.vercel.app/#/super-admin`. Sign-in is restricted to the existing Admin account `ayodeletobs@gmail.com`. After password verification, a six-digit one-time code is emailed to that address; it expires after 10 minutes and is invalidated after five incorrect attempts. Production requires the configured PostgreSQL database and SMTP settings.
