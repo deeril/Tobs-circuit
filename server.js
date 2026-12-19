@@ -73,6 +73,7 @@ const rateLimits = new Map();
 const frontendOrigin = process.env.FRONTEND_ORIGIN || 'https://deeril.github.io';
 const frontendOrigins = [
   frontendOrigin,
+  'https://deeril.github.io',
   process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -710,7 +711,11 @@ function isAllowedBrowserOrigin(request) {
   }
   if (!sourceOrigin) return true;
 
-  const allowedOrigins = new Set([frontendOrigin].filter(Boolean));
+  const allowedOrigins = new Set([
+    frontendOrigin,
+    'https://deeril.github.io',
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : ''
+  ].filter(Boolean));
   if (request.get('host')) {
     const protocol = request.get('x-forwarded-proto')?.split(',')[0].trim() || request.protocol;
     allowedOrigins.add(`${protocol}://${request.get('host')}`);

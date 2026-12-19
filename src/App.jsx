@@ -18,6 +18,7 @@ import driverTermsText from './driver-terms.md?raw';
 import { applyBusinessRiderLocation } from './dispatch-map-state.js';
 import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
+import { fetchWithRetry } from './api-fetch.js';
 import { getGeolocationFailure } from './rider-dashboard-utils.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 import {
@@ -564,7 +565,7 @@ async function apiRequest(path, options = {}) {
     let csrfToken = '';
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !publicMutation) {
       if (!csrfTokenRequest && !csrfTokenCache) {
-        csrfTokenRequest = fetch(`${API_BASE_URL}/api/auth/csrf`, {
+        csrfTokenRequest = fetchWithRetry(`${API_BASE_URL}/api/auth/csrf`, {
           credentials: API_BASE_URL ? 'include' : 'same-origin'
         }).then(async tokenResponse => {
           const payload = await tokenResponse.json();
@@ -577,7 +578,7 @@ async function apiRequest(path, options = {}) {
       if (csrfTokenRequest) await csrfTokenRequest;
       csrfToken = csrfTokenCache;
     }
-    response = await fetch(`${API_BASE_URL}${path}`, {
+    response = await fetchWithRetry(`${API_BASE_URL}${path}`, {
       ...options,
       credentials: 'include',
       cache: 'no-store',

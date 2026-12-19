@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import brandLogo from './assets/droplag-logo.png';
 import DispatchCallControls from './DispatchCallControls.jsx';
+import { fetchWithRetry } from './api-fetch.js';
 import {
   Activity,
   BadgeCheck,
@@ -73,7 +74,7 @@ async function superAdminRequest(path, { method = 'GET', body } = {}) {
     let csrfToken = '';
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(normalizedMethod) && !publicAuthEndpoint) {
       if (!ownerCsrfTokenRequest && !ownerCsrfTokenCache) {
-        ownerCsrfTokenRequest = fetch(`${API_BASE_URL}/api/auth/csrf`, {
+        ownerCsrfTokenRequest = fetchWithRetry(`${API_BASE_URL}/api/auth/csrf`, {
           credentials: API_BASE_URL ? 'include' : 'same-origin'
         }).then(async tokenResponse => {
           const payload = await tokenResponse.json();
@@ -86,7 +87,7 @@ async function superAdminRequest(path, { method = 'GET', body } = {}) {
       if (ownerCsrfTokenRequest) await ownerCsrfTokenRequest;
       csrfToken = ownerCsrfTokenCache;
     }
-    response = await fetch(`${API_BASE_URL}${path}`, {
+    response = await fetchWithRetry(`${API_BASE_URL}${path}`, {
       method: normalizedMethod,
       credentials: API_BASE_URL ? 'include' : 'same-origin',
       headers: {
