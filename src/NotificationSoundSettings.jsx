@@ -24,6 +24,7 @@ export default function NotificationSoundSettings({
           <h2 className="text-lg font-black text-slate-950">Notification sound</h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">
             Choose a sound for incoming calls, chat messages, ride updates, and new ride offers.
+            {' '}Playback uses this device&apos;s sound or media volume.
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
