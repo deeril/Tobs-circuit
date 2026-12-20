@@ -50,7 +50,12 @@ describe('dispatch PostgreSQL integration', () => {
         rider_id TEXT PRIMARY KEY,
         is_active BOOLEAN NOT NULL DEFAULT FALSE,
         is_available BOOLEAN NOT NULL DEFAULT FALSE,
-        vehicle_type TEXT
+        vehicle_type TEXT,
+        accepts_cross_business_batches BOOLEAN NOT NULL DEFAULT FALSE
+      );
+      CREATE TABLE dispatch_business_batch_preferences (
+        business_id TEXT PRIMARY KEY,
+        allows_cross_business_batch BOOLEAN NOT NULL DEFAULT FALSE
       );
       CREATE TABLE rider_current_locations (
         rider_id TEXT PRIMARY KEY,
