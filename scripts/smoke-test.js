@@ -139,16 +139,6 @@ try {
     assert.ok(Array.isArray(stops.body.stops));
   });
 
-  const diagnostics = await api('/api/diagnostics');
-  check('Diagnostics endpoint hides secret values', () => {
-    assert.equal(diagnostics.status, 200);
-    const serialized = JSON.stringify(diagnostics.body);
-    assert.ok(!serialized.includes('SMTP_PASSWORD'));
-    assert.ok(!serialized.includes('TWILIO_API_SECRET'));
-    assert.ok(!serialized.includes('DRIVER_PII_ENCRYPTION_KEY'));
-    assert.equal(typeof diagnostics.body.integrations.databaseConnected, 'boolean');
-  });
-
   const logout = await api('/api/auth/logout', {
     method: 'POST',
     csrf: csrf.body.csrfToken

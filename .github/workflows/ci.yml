@@ -41,7 +41,7 @@ jobs:
         run: npm run build
 
       - name: API smoke test
-        run: npm run smoke
+        run: node scripts/smoke-test.js
 
   postgres-integration:
     name: PostgreSQL dispatch integration

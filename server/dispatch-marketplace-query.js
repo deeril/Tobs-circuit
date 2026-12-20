@@ -33,7 +33,7 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
       AND assignment.status = 'ACTIVE'
       AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED',
         'DELIVERY_FAILED', 'CANCELLED')
-  ) AS active_route ON TRUE
+  ) AS active_route
   CROSS JOIN LATERAL (
     SELECT COUNT(*)::integer AS pending_offer_count
     FROM (

@@ -60,7 +60,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const httpServer = createServer(app);
-const port = Number(process.env.PORT) || 3001;
+const port = process.env.PORT ? Number(process.env.PORT) : 3001;
 const isProduction = process.env.NODE_ENV === 'production';
 const dataDirectory = path.resolve(process.env.DATA_DIRECTORY || path.join(__dirname, 'data'));
 const dataFile = path.join(dataDirectory, 'store.json');
@@ -7125,6 +7125,6 @@ export { httpServer };
 
 if (!process.env.VERCEL) {
   httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`DropLag server listening on port ${port}.`);
+    console.log(`DropLag server listening on port ${httpServer.address().port}.`);
   });
 }

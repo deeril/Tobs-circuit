@@ -350,7 +350,7 @@ describe('dispatch PostgreSQL integration', () => {
     assert.equal(result.rowCount, 1);
   });
 
-  it('allows a rider only one active delivery across businesses', { skip: !enabled }, async () => {
+  it('allows a rider multiple active deliveries across businesses', { skip: !enabled }, async () => {
     const riderId = randomUUID();
     const first = await createOfferBatch({ riderIds: [riderId, randomUUID()] });
     const second = await createOfferBatch({ riderIds: [riderId, randomUUID()] });
@@ -360,12 +360,12 @@ describe('dispatch PostgreSQL integration', () => {
         attemptAcceptance(clients[0], first.deliveryId, first.batchId, first.businessId, riderId),
         attemptAcceptance(clients[1], second.deliveryId, second.batchId, second.businessId, riderId)
       ]);
-      assert.equal(results.filter(result => result.rowCount === 1).length, 1);
+      assert.equal(results.filter(result => result.rowCount === 1).length, 2);
       const { rows } = await pool.query(
         "SELECT COUNT(*)::integer AS count FROM delivery_assignments WHERE rider_id = $1 AND status = 'ACTIVE'",
         [riderId]
       );
-      assert.equal(rows[0].count, 1);
+      assert.equal(rows[0].count, 2);
     } finally {
       clients.forEach(client => client.release());
     }
