@@ -35,7 +35,7 @@ import {
 import {
   MapPin, CheckCircle2, XCircle, Clock, Package, Search, Plus, Trash2, Home,
   ChevronRight, Check, AlertCircle, Truck, ExternalLink, Radio,
-  ChevronLeft, Target, Users, Shield, PenTool,
+  ChevronLeft, Target, Users, Shield,
  ArrowDownUp, LogOut, User, Phone, ArrowUp, ArrowDown,
  MessageSquare, X,
  BellRing, Eye, EyeOff, Maximize2, Minimize2
@@ -2382,9 +2382,10 @@ const [authError, setAuthError] = useState('');
                   setDriverRouteStatus(currentUser.id, 'ACCEPTED', driverRouteStopCount);
                   setProfileMenuOpen(false);
                 }}
-                className="profile-menu-accept-route"
+                className="profile-menu-accept-route flex items-center justify-center gap-1.5"
               >
-                Accept route
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                <span>Accept route</span>
               </button>
             </div>
           )}
@@ -3515,32 +3516,60 @@ const [authError, setAuthError] = useState('');
           setAuthError(`Live location could not be synchronized: ${error.message}`);
         });
       };
-      try {
+      let usingLowAccuracyFallback = false;
+      const handlePosition = pos => {
+        const { latitude, longitude, speed, heading } = pos.coords;
+        const position = {
+          lat: latitude,
+          lng: longitude,
+          speed: speed === null ? 0 : Math.min(300, Math.max(0, Math.round(speed * 3.6))),
+          heading: Number.isFinite(heading) && heading >= 0 && heading < 360 ? heading : null
+        };
+        gpsPositionRef.current = position;
+        if (Date.now() - lastLocationSyncRef.current >= 5000) {
+          publishLocation(position);
+        } else {
+          setGpsPos({ lat: position.lat, lng: position.lng });
+          setGpsSpeed(position.speed);
+        }
+        if (locationHeartbeatRef.current === null) {
+          locationHeartbeatRef.current = window.setInterval(() => {
+            if (gpsPositionRef.current) publishLocation(gpsPositionRef.current);
+          }, 15_000);
+        }
+      };
+      const startLocationWatch = enableHighAccuracy => {
+        usingLowAccuracyFallback = !enableHighAccuracy;
         watchIdRef.current = navigator.geolocation.watchPosition(
-          (pos) => {
-            const { latitude, longitude, speed, heading } = pos.coords;
-            const position = {
-              lat: latitude,
-              lng: longitude,
-              speed: speed === null ? 0 : Math.min(300, Math.max(0, Math.round(speed * 3.6))),
-              heading: Number.isFinite(heading) && heading >= 0 && heading < 360 ? heading : null
-            };
-            gpsPositionRef.current = position;
-            if (Date.now() - lastLocationSyncRef.current >= 5000) {
-              publishLocation(position);
-            } else {
-              setGpsPos({ lat: position.lat, lng: position.lng });
-              setGpsSpeed(position.speed);
-            }
-            if (locationHeartbeatRef.current === null) {
-              locationHeartbeatRef.current = window.setInterval(() => {
-                if (gpsPositionRef.current) publishLocation(gpsPositionRef.current);
-              }, 15_000);
-            }
-          },
-          (err) => {
+          handlePosition,
+          err => {
             console.error('GPS tracking error:', err);
             const locationFailure = getGeolocationFailure(err);
+            if (locationFailure.retryable && !usingLowAccuracyFallback) {
+              if (watchIdRef.current !== null) {
+                navigator.geolocation.clearWatch(watchIdRef.current);
+                watchIdRef.current = null;
+              }
+              gpsPositionRef.current = null;
+              setGpsPos(null);
+              setGpsSpeed(0);
+              if (locationHeartbeatRef.current !== null) {
+                window.clearInterval(locationHeartbeatRef.current);
+                locationHeartbeatRef.current = null;
+              }
+              setGpsStatus('Trying network location');
+              setGpsErrorMessage('GPS is unavailable. Trying your phone’s lower-power location service.');
+              try {
+                startLocationWatch(false);
+              } catch (fallbackError) {
+                console.error('Could not start lower-power location tracking:', fallbackError);
+                setIsGpsActive(false);
+                setGpsStatus('Location unavailable');
+                setGpsErrorMessage('Could not start location tracking. Check your device location settings and try again.');
+              }
+              return;
+            }
+
             setGpsStatus(locationFailure.status);
             setGpsErrorMessage(locationFailure.message);
             gpsPositionRef.current = null;
@@ -3575,8 +3604,15 @@ const [authError, setAuthError] = useState('');
               watchIdRef.current = null;
             }
           },
-          { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+          {
+            enableHighAccuracy,
+            timeout: enableHighAccuracy ? 20_000 : 30_000,
+            maximumAge: enableHighAccuracy ? 5_000 : 15_000
+          }
         );
+      };
+      try {
+        startLocationWatch(true);
       } catch (error) {
         console.error('Could not start GPS tracking:', error);
         setIsGpsActive(false);
@@ -5308,13 +5344,20 @@ const [authError, setAuthError] = useState('');
                               type="button"
                               disabled={respondingOfferId === offer.id}
                               onClick={() => respondToDeliveryOffer(offer, 'accept')}
-                              className="rounded-lg bg-emerald-600 px-2 py-2 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              className="flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-2 text-[10px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
                             >
                               {respondingOfferId === offer.id
                                 ? 'Submitting...'
-                                : offer.batch && offer.batchStops?.length > 1
-                                  ? `Accept ${offer.batchStops.length}-delivery route`
-                                  : 'Accept delivery'}
+                                : (
+                                  <>
+                                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>
+                                      {offer.batch && offer.batchStops?.length > 1
+                                        ? `Accept ${offer.batchStops.length}-delivery route`
+                                        : 'Accept delivery'}
+                                    </span>
+                                  </>
+                                )}
                             </button>
                             <button
                               type="button"
@@ -5349,9 +5392,10 @@ const [authError, setAuthError] = useState('');
                       <button
                         type="button"
                         onClick={() => setDriverRouteStatus(currentUser.id, 'ACCEPTED')}
-                        className="mt-3 w-full rounded-xl bg-violet-700 py-2.5 text-xs font-extrabold text-white hover:bg-violet-800"
+                        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-violet-700 py-2.5 text-xs font-extrabold text-white hover:bg-violet-800"
                       >
-                        Accept route
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        <span>Accept route</span>
                       </button>
                     )}
                     {driverRouteStatus === 'ACCEPTED' && (
@@ -5765,7 +5809,7 @@ const [authError, setAuthError] = useState('');
                                 <span className="text-[9px] font-bold text-amber-200">Recipient delivery code</span>
                                 {deliveryVerificationCodes[stop.id]?.code && (
                                   <span className="inline-flex items-center gap-2">
-                                    <code className="text-sm font-extrabold tracking-[0.2em] text-white">
+                                    <code className="inline-flex min-w-[4.5rem] items-center justify-center rounded-md border border-amber-300 bg-amber-100 px-2.5 py-1 font-mono text-base font-black tracking-[0.3em] text-amber-950 shadow-sm">
                                       {deliveryVerificationCodes[stop.id].code}
                                     </code>
                                     <button
@@ -7180,7 +7224,7 @@ const [authError, setAuthError] = useState('');
                               <span className="text-xs font-bold text-amber-900">Recipient verification code</span>
                               {deliveryVerificationCodes[selectedBookingRiderRouteStop.id]?.code && (
                                 <span className="inline-flex items-center gap-2">
-                                  <code className="text-base font-extrabold tracking-[0.2em] text-amber-950">
+                                  <code className="inline-flex min-w-[4.5rem] items-center justify-center rounded-md border border-amber-300 bg-amber-100 px-3 py-1.5 font-mono text-xl font-black tracking-[0.3em] text-amber-950 shadow-sm">
                                     {deliveryVerificationCodes[selectedBookingRiderRouteStop.id].code}
                                   </code>
                                   <button
@@ -8061,10 +8105,17 @@ const [authError, setAuthError] = useState('');
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-3xl border border-slate-800 bg-slate-900 p-5 text-xs shadow-2xl sm:p-6">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-100 flex items-center space-x-1.5">
-                <PenTool className="w-4 h-4 text-emerald-400" />
-                <span>Confirm Delivery</span>
-              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPodStop(null)}
+                  aria-label="Back to rider dashboard"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-black hover:bg-slate-100"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <h3 className="text-sm font-bold text-slate-100">Confirm Delivery</h3>
+              </div>
               <button onClick={() => setPodStop(null)} className="text-slate-400 hover:text-white">
                 <XCircle className="w-5 h-5" />
               </button>

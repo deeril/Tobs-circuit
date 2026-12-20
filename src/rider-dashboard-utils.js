@@ -105,12 +105,12 @@ export function getGeolocationFailure(error) {
     return {
       retryable: true,
       status: 'Waiting for GPS',
-      message: 'GPS is taking longer than usual. Keep this page open while your phone looks for a location fix.'
+      message: 'GPS is taking longer than usual. Move somewhere with a clearer signal.'
     };
   }
   return {
     retryable: true,
     status: 'Waiting for GPS',
-    message: 'Your phone could not get a GPS fix. Check that Location Services is on and move somewhere with a clearer signal. The app will keep trying.'
+    message: 'Your phone could not get a GPS fix or network-based location. Check that Location Services is on and move somewhere with a clearer signal.'
   };
 }

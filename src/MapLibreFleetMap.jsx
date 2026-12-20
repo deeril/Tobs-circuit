@@ -27,6 +27,7 @@ const ROUTE_REFRESH_MS = 30_000;
 const DEVIATION_REROUTE_COOLDOWN_MS = 15_000;
 const ROUTE_DEVIATION_THRESHOLD_KM = 0.5;
 const MAX_ROUTES = 8;
+const NIGERIA_MAP_BOUNDS = [[2.65, 4.25], [14.70, 13.90]];
 const ACTIVE_DELIVERY_STATUSES = [
   'RIDER_ASSIGNED', 'RIDER_ACCEPTED', 'HEADING_TO_PICKUP',
   'ARRIVED_AT_PICKUP', 'HEADING_TO_DESTINATION'
@@ -141,6 +142,7 @@ export default function MapLibreFleetMap({
       container,
       style: styleUrl,
       center: [initialCenterRef.current.lng, initialCenterRef.current.lat],
+      maxBounds: NIGERIA_MAP_BOUNDS,
       zoom: getLocalMapZoom({
         latitude: initialCenterRef.current.lat,
         width: container.clientWidth,
@@ -156,6 +158,7 @@ export default function MapLibreFleetMap({
     resizeObserver.observe(container);
     map.once('load', () => {
       if (!active) return;
+      map.fitBounds(NIGERIA_MAP_BOUNDS, { padding: 24, duration: 0 });
       map.addSource('delivery-routes', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] }

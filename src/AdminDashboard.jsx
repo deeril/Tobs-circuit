@@ -32,6 +32,7 @@ import DeliveryChatPanel from './DeliveryChatPanel.jsx';
 import NotificationSoundSettings from './NotificationSoundSettings.jsx';
 import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
+import { getRiderAvailabilitySummary } from '../server/dispatch-route-capacity.js';
 import './AdminDashboard.css';
 
 const FAILED_STATUSES = new Set(['FAILED', 'UNDELIVERED', 'DELIVERY_FAILED']);
@@ -658,14 +659,14 @@ function ProfileSettingsPage({
   );
 }
 
-function OverviewSummary({ stops, activeDrivers, onNavigate, onStartDelivery }) {
+function OverviewSummary({ stops, activeDrivers, riderAvailability, onNavigate, onStartDelivery }) {
   const completed = stops.filter(isDelivered).length;
   const failed = stops.filter(isFailed).length;
   const metrics = [
     { label: 'Total deliveries', value: stops.length, icon: Package, tone: 'violet', page: 'DELIVERIES' },
     { label: 'To complete', value: stops.length - completed - failed, icon: Route, tone: 'orange', page: 'DELIVERIES' },
     { label: 'Delivered', value: completed, icon: CheckCircle2, tone: 'slate', page: 'DELIVERIES' },
-    { label: 'Riders online', value: activeDrivers, icon: Users, tone: 'violet', page: 'DRIVERS' }
+    { label: 'Can accept rides', value: riderAvailability.available, icon: Users, tone: 'violet', page: 'DRIVERS' }
   ];
 
   return (
@@ -710,7 +711,9 @@ function OverviewSummary({ stops, activeDrivers, onNavigate, onStartDelivery }) 
         </button>
       </div>
       <p className="admin-overview-footnote">
-        {activeDrivers} {activeDrivers === 1 ? 'rider is' : 'riders are'} sharing a recent location.
+        {riderAvailability.idle} idle and {riderAvailability.onActiveRide} on an active ride with
+        {' '}remaining route capacity. {activeDrivers} {activeDrivers === 1 ? 'rider is' : 'riders are'}
+        {' '}sharing a recent location; distance, package limits, and cross-business consent are checked per offer.
       </p>
     </section>
   );
@@ -811,11 +814,8 @@ export default function AdminDashboard({
   const completed = stops.filter(isDelivered).length;
   const failed = stops.filter(isFailed).length;
   const pending = total - completed - failed;
-  const activeDrivers = drivers.filter(driver =>
-    driver.isTracking &&
-    driver.locationUpdatedAt &&
-    now - new Date(driver.locationUpdatedAt).getTime() < 90_000
-  ).length;
+  const riderAvailability = getRiderAvailabilitySummary(drivers, stops, now);
+  const activeDrivers = riderAvailability.online;
   const notifications = pending;
   const title = ADMIN_NAV_ITEMS.find(item => item.id === page)?.label || 'Dashboard';
   const rememberRide = stop => {
@@ -1166,6 +1166,7 @@ export default function AdminDashboard({
               <OverviewSummary
                 stops={stops}
                 activeDrivers={activeDrivers}
+                riderAvailability={riderAvailability}
                 onNavigate={navigate}
                 onStartDelivery={onStartDelivery}
               />

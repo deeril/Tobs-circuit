@@ -874,9 +874,16 @@ function RiderDashboard({
                 type="button"
                 disabled={respondingOfferId === selectedOffer.id}
                 onClick={() => onRespondToOffer(selectedOffer, 'accept')}
-                className="rider-offer-accept relative overflow-hidden rounded-xl bg-violet-700 px-3 py-3 text-[11px] font-extrabold text-white disabled:opacity-50"
+                className="rider-offer-accept relative flex items-center justify-center gap-1.5 overflow-hidden rounded-xl bg-violet-700 px-3 py-3 text-[11px] font-extrabold text-white disabled:opacity-50"
               >
-                {respondingOfferId === selectedOffer.id ? 'Accepting…' : 'Accept ride'}
+                {respondingOfferId === selectedOffer.id
+                  ? 'Accepting…'
+                  : (
+                    <>
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      <span>Accept ride</span>
+                    </>
+                  )}
               </button>
             </div>
           </section>

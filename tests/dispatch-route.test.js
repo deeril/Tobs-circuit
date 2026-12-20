@@ -5,6 +5,7 @@ import {
   orderStopsByPickupAndDelivery
 } from '../src/dispatch-geo.js';
 import {
+  getRiderAvailabilitySummary,
   MAX_ACTIVE_RIDER_DELIVERIES,
   riderCanAcceptDeliveryRoute,
   riderCanCarryDeliveryRoute
@@ -13,6 +14,69 @@ import { hasActiveRiderAssignment } from '../server/dispatch-assignments.js';
 
 const distance = (fromLat, fromLng, toLat, toLng) =>
   Math.hypot(toLat - fromLat, toLng - fromLng);
+
+test('summarizes idle and active riders who can still receive offers', () => {
+  const now = 1_000_000;
+  const drivers = [
+    {
+      id: 'idle',
+      status: 'ACTIVE',
+      isAvailable: true,
+      isTracking: true,
+      locationUpdatedAt: new Date(now - 1_000).toISOString(),
+      lat: 6.5,
+      lng: 3.4
+    },
+    {
+      id: 'busy',
+      status: 'ACTIVE',
+      isAvailable: true,
+      isTracking: true,
+      locationUpdatedAt: new Date(now - 1_000).toISOString(),
+      lat: 6.5,
+      lng: 3.4
+    },
+    {
+      id: 'offline',
+      status: 'ACTIVE',
+      isAvailable: false,
+      isTracking: true,
+      locationUpdatedAt: new Date(now - 1_000).toISOString(),
+      lat: 6.5,
+      lng: 3.4
+    },
+    {
+      id: 'stale',
+      status: 'ACTIVE',
+      isAvailable: true,
+      isTracking: true,
+      locationUpdatedAt: new Date(now - 90_000).toISOString(),
+      lat: 6.5,
+      lng: 3.4
+    },
+    {
+      id: 'at-capacity',
+      status: 'ACTIVE',
+      isAvailable: true,
+      isTracking: true,
+      routeStopCount: MAX_ACTIVE_RIDER_DELIVERIES,
+      locationUpdatedAt: new Date(now - 1_000).toISOString(),
+      lat: 6.5,
+      lng: 3.4
+    }
+  ];
+  const stops = [{
+    assignedDriverId: 'busy',
+    dispatchStatus: 'HEADING_TO_DESTINATION'
+  }];
+
+  assert.deepEqual(getRiderAvailabilitySummary(drivers, stops, now), {
+    online: 4,
+    available: 2,
+    idle: 1,
+    onActiveRide: 1
+  });
+});
 
 test('orders a rider route by full pickup and delivery legs from the rider location', () => {
   const stops = [
