@@ -6,7 +6,8 @@ function packageSizeRank(size) {
   }[String(size || '').toUpperCase()] || 0);
 }
 
-export const MAX_ACTIVE_RIDER_DELIVERIES = 5;
+export const MAX_ACTIVE_RIDER_DELIVERIES = 10;
+export const MAX_PENDING_RIDER_OFFERS = 2;
 
 const TERMINAL_DELIVERY_STATUSES = new Set([
   'DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED'
@@ -81,4 +82,39 @@ export function riderCanAcceptDeliveryRoute(rider, activeStops, incomingStops) {
   }
   if (activeStops.length + incomingStops.length > MAX_ACTIVE_RIDER_DELIVERIES) return false;
   return riderCanCarryDeliveryRoute(rider, [...activeStops, ...incomingStops]);
+}
+
+export function hasCrossBusinessDispatchConsent(rider, businessIds, isBusinessOptedIn) {
+  if (!Array.isArray(businessIds) || businessIds.length === 0
+    || businessIds.some(id => typeof id !== 'string' || !id.trim())) return false;
+  const distinctBusinessIds = [...new Set(businessIds)];
+  if (distinctBusinessIds.length <= 1) return true;
+  return rider?.acceptsCrossBusinessBatches === true
+    && typeof isBusinessOptedIn === 'function'
+    && distinctBusinessIds.every(businessId => isBusinessOptedIn(businessId) === true);
+}
+
+export function riderCanReceiveOfferFromBusiness(rider, activeStops, businessId, isBusinessOptedIn) {
+  if (!Array.isArray(activeStops)) return false;
+  return hasCrossBusinessDispatchConsent(
+    rider,
+    [...activeStops.map(stop => stop.ownerAdminId), businessId],
+    isBusinessOptedIn
+  );
+}
+
+export function hasPendingOfferCapacity(pendingOfferCount) {
+  return Number.isInteger(pendingOfferCount)
+    && pendingOfferCount >= 0
+    && pendingOfferCount < MAX_PENDING_RIDER_OFFERS;
+}
+
+export function isRiderOfferUnexpired(offer, riderId, now = Date.now()) {
+  const expiry = offer?.expiresAtByRider
+    && Object.hasOwn(offer.expiresAtByRider, riderId)
+    ? offer.expiresAtByRider[riderId]
+    : offer?.expiresAt;
+  if (expiry === null) return true;
+  const expiresAt = new Date(expiry).getTime();
+  return Number.isFinite(expiresAt) && expiresAt > now;
 }

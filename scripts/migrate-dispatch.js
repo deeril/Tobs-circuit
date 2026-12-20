@@ -87,6 +87,13 @@ export const migrations = [
     tables: [],
     columns: [],
     verifySchema: false
+  },
+  {
+    id: '20261220_01',
+    file: '20261220_01_queue_full_rider_offers_and_expand_radius.sql',
+    tables: [],
+    columns: [],
+    verifySchema: false
   }
 ];
 

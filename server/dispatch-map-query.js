@@ -19,7 +19,7 @@ export const AUTHORIZED_MAP_RIDERS_SQL = `
      AND location.recorded_at > NOW() - INTERVAL '90 seconds'
     WHERE offer.business_id = $1
       AND offer.status = 'PENDING'
-      AND offer.expires_at > NOW()
+      AND (offer.expires_at IS NULL OR offer.expires_at > NOW())
     UNION ALL
     SELECT delivery.delivery_id,
            delivery.status AS dispatch_status,
@@ -46,7 +46,7 @@ export const AUTHORIZED_MAP_RIDERS_SQL = `
      AND location.recorded_at > NOW() - INTERVAL '90 seconds'
     WHERE item.business_id = $1
       AND batch.status = 'PENDING'
-      AND batch.expires_at > NOW()
+      AND (batch.expires_at IS NULL OR batch.expires_at > NOW())
       AND delivery.status IN ('UNASSIGNED', 'FINDING_RIDER')
     UNION ALL
     SELECT delivery.delivery_id,

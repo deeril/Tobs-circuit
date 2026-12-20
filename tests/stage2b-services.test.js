@@ -10,6 +10,7 @@ import {
   getRoadRoute,
   getRoadRouteMatrix,
   resolvePhotonBaseUrl,
+  searchGeoapify,
   searchPhoton
 } from '../server/dispatch-services.js';
 import { getAddressSuggestionDetails } from '../src/address-suggestions.js';
@@ -38,7 +39,7 @@ test('fallback assignment protection blocks active jobs and releases terminal hi
 });
 
 test('H3 search coverage includes central and nearby cells at each supported radius', () => {
-  for (const radius of [3, 5, 10]) {
+  for (const radius of [3, 5, 7, 10]) {
     const cells = cellsWithinRadius(6.5244, 3.3792, radius);
     assert.ok(cells.size > 1);
     assert.equal(isWithinSearchCells(cells, 6.5244, 3.3792), true);
@@ -46,8 +47,8 @@ test('H3 search coverage includes central and nearby cells at each supported rad
   }
 });
 
-test('rider discovery is limited to the five-kilometre search radius', () => {
-  assert.deepEqual(RIDER_DISCOVERY_RADIUS_ROUNDS_KM, [5]);
+test('rider discovery searches the full seven-kilometre radius', () => {
+  assert.deepEqual(RIDER_DISCOVERY_RADIUS_ROUNDS_KM, [7]);
 });
 
 test('delivery optimizer groups at most three nearby orders and honors road-route deadlines', async () => {
@@ -199,6 +200,41 @@ test('Valhalla route requests use auto costing and decode the route geometry', a
   assert.deepEqual(result.geometry.coordinates, [[3.3, 6.5], [3.4, 6.6]]);
 });
 
+test('Geoapify road routing keeps its key server-side and returns road geometry', async t => {
+  const originalFetch = globalThis.fetch;
+  const expectedGeometry = {
+    type: 'LineString',
+    coordinates: [[3.3, 6.5], [3.31, 6.51], [3.4, 6.6]]
+  };
+  globalThis.fetch = async (url, options) => {
+    const parsedUrl = new URL(url);
+    assert.equal(parsedUrl.origin, 'https://api.geoapify.com');
+    assert.equal(parsedUrl.pathname, '/v1/routing');
+    assert.equal(parsedUrl.searchParams.get('waypoints'), '6.5,3.3|6.6,3.4');
+    assert.equal(parsedUrl.searchParams.get('mode'), 'drive');
+    assert.equal(parsedUrl.searchParams.get('apiKey'), 'server-only-key');
+    assert.equal(options.headers.Accept, 'application/json');
+    return new Response(JSON.stringify({
+      features: [{
+        geometry: expectedGeometry,
+        properties: { distance: 15240, time: 780 }
+      }]
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await getRoadRoute({
+    apiKey: 'server-only-key',
+    from: { lat: 6.5, lng: 3.3 },
+    to: { lat: 6.6, lng: 3.4 }
+  });
+  assert.equal(result.mode, 'road');
+  assert.equal(result.provider, 'Geoapify');
+  assert.equal(result.distanceKm, 15.24);
+  assert.equal(result.durationMinutes, 13);
+  assert.deepEqual(result.geometry, expectedGeometry);
+});
+
 test('Valhalla road matrix returns actual road costs for every source and destination', async t => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -330,6 +366,67 @@ test('Photon results prefer precise street addresses while preserving provider o
     primary: '4a Ero Close',
     secondary: 'Igbo Efon, Lekki Phase 2, Lagos, Nigeria'
   });
+});
+
+test('Geoapify autocomplete keeps its key server-side and biases results to the search location', async t => {
+  const originalFetch = globalThis.fetch;
+  const feature = {
+    type: 'Feature',
+    geometry: { type: 'Point', coordinates: [3.3, 6.5] },
+    properties: { street: 'Ero Close', housenumber: '4A', city: 'Lagos' }
+  };
+  globalThis.fetch = async (url, options) => {
+    const parsedUrl = new URL(url);
+    assert.equal(parsedUrl.origin, 'https://api.geoapify.com');
+    assert.equal(parsedUrl.pathname, '/v1/geocode/autocomplete');
+    assert.equal(parsedUrl.searchParams.get('text'), '4A Ero Close');
+    assert.equal(parsedUrl.searchParams.get('bias'), 'proximity:3.3,6.5');
+    assert.equal(parsedUrl.searchParams.get('apiKey'), 'server-only-key');
+    assert.equal(options.headers.Accept, 'application/json');
+    return new Response(JSON.stringify({ features: [feature] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const results = await searchGeoapify({
+    apiKey: 'server-only-key',
+    query: '4A Ero Close',
+    lat: 6.5,
+    lng: 3.3
+  });
+  assert.deepEqual(results, [feature]);
+  assert.equal(getAddressSuggestionDetails(results[0]).primary, '4A Ero Close');
+});
+
+test('Geoapify reverse lookup validates inputs and returns only valid point features', async t => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const parsedUrl = new URL(url);
+    assert.equal(parsedUrl.pathname, '/v1/geocode/reverse');
+    assert.equal(parsedUrl.searchParams.get('lat'), '6.5');
+    assert.equal(parsedUrl.searchParams.get('lon'), '3.3');
+    assert.equal(parsedUrl.searchParams.get('limit'), '1');
+    return new Response(JSON.stringify({
+      features: [
+        { geometry: { type: 'Point', coordinates: [3.3, 6.5] }, properties: { city: 'Lagos' } },
+        { geometry: { type: 'Point', coordinates: [181, 6.5] }, properties: { city: 'Invalid' } }
+      ]
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const results = await searchGeoapify({
+    apiKey: 'server-only-key',
+    lat: 6.5,
+    lng: 3.3,
+    reverse: true
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].properties.city, 'Lagos');
+  await assert.rejects(() => searchGeoapify({ apiKey: '', query: 'Lagos' }), /not configured/i);
+  await assert.rejects(() => searchGeoapify({ apiKey: 'server-only-key', query: 'x' }), TypeError);
 });
 
 test('Photon reverse geocoding allows a slow provider response', async t => {

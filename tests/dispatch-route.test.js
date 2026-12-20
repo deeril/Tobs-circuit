@@ -6,9 +6,14 @@ import {
 } from '../src/dispatch-geo.js';
 import {
   getRiderAvailabilitySummary,
+  hasPendingOfferCapacity,
+  hasCrossBusinessDispatchConsent,
+  isRiderOfferUnexpired,
   MAX_ACTIVE_RIDER_DELIVERIES,
+  MAX_PENDING_RIDER_OFFERS,
   riderCanAcceptDeliveryRoute,
-  riderCanCarryDeliveryRoute
+  riderCanCarryDeliveryRoute,
+  riderCanReceiveOfferFromBusiness
 } from '../server/dispatch-route-capacity.js';
 import { hasActiveRiderAssignment } from '../server/dispatch-assignments.js';
 
@@ -76,6 +81,90 @@ test('summarizes idle and active riders who can still receive offers', () => {
     idle: 1,
     onActiveRide: 1
   });
+});
+
+test('requires rider and every business to opt in to cross-business dispatch', () => {
+  const rider = { acceptsCrossBusinessBatches: true };
+  const isBusinessOptedIn = businessId => businessId !== 'business-without-consent';
+
+  assert.equal(hasCrossBusinessDispatchConsent(
+    { acceptsCrossBusinessBatches: false },
+    ['business-a', 'business-a'],
+    () => false
+  ), true);
+  assert.equal(hasCrossBusinessDispatchConsent(
+    { acceptsCrossBusinessBatches: false },
+    ['business-a', 'business-b'],
+    () => true
+  ), false);
+  assert.equal(hasCrossBusinessDispatchConsent(
+    rider,
+    ['business-a', 'business-b'],
+    isBusinessOptedIn
+  ), true);
+  assert.equal(hasCrossBusinessDispatchConsent(
+    rider,
+    ['business-a', 'business-without-consent'],
+    isBusinessOptedIn
+  ), false);
+  assert.equal(hasCrossBusinessDispatchConsent(
+    rider,
+    ['business-a', ''],
+    isBusinessOptedIn
+  ), false);
+});
+
+test('allows active riders to receive offers while acceptance respects the ten-delivery limit', () => {
+  const rider = { acceptsCrossBusinessBatches: true };
+  const activeStops = [{ ownerAdminId: 'business-a' }];
+  const isBusinessOptedIn = businessId => businessId === 'business-a' || businessId === 'business-b';
+
+  assert.equal(riderCanReceiveOfferFromBusiness(
+    { ...rider, acceptsCrossBusinessBatches: false },
+    activeStops,
+    'business-a',
+    () => false
+  ), true);
+  assert.equal(riderCanReceiveOfferFromBusiness(
+    rider, activeStops, 'business-b', isBusinessOptedIn
+  ), true);
+  assert.equal(riderCanReceiveOfferFromBusiness(
+    { ...rider, acceptsCrossBusinessBatches: false }, activeStops, 'business-b', isBusinessOptedIn
+  ), false);
+  assert.equal(riderCanReceiveOfferFromBusiness(
+    rider,
+    activeStops,
+    'business-b',
+    businessId => businessId === 'business-a'
+  ), false);
+  const atCapacityStops = Array.from({ length: MAX_ACTIVE_RIDER_DELIVERIES }, () => ({
+    ownerAdminId: 'business-a'
+  }));
+  assert.equal(riderCanReceiveOfferFromBusiness(
+    rider,
+    atCapacityStops,
+    'business-a',
+    () => false
+  ), true);
+  assert.equal(riderCanCarryDeliveryRoute(rider, [{ packages: 1 }]), true);
+  assert.equal(riderCanAcceptDeliveryRoute(
+    rider,
+    Array.from({ length: 5 }, () => ({ packages: 1 })),
+    [{ packages: 1 }]
+  ), true);
+  assert.equal(riderCanAcceptDeliveryRoute(rider, atCapacityStops, [{ packages: 1 }]), false);
+  assert.equal(hasPendingOfferCapacity(MAX_PENDING_RIDER_OFFERS - 1), true);
+  assert.equal(hasPendingOfferCapacity(MAX_PENDING_RIDER_OFFERS), false);
+  const now = 1_000_000;
+  const offer = {
+    expiresAt: null,
+    expiresAtByRider: {
+      queued: null,
+      timed: new Date(now + 1_000).toISOString()
+    }
+  };
+  assert.equal(isRiderOfferUnexpired(offer, 'queued', now), true);
+  assert.equal(isRiderOfferUnexpired(offer, 'timed', now + 2_000), false);
 });
 
 test('orders a rider route by full pickup and delivery legs from the rider location', () => {
@@ -171,7 +260,7 @@ test('checks package count and weight against whole-trip totals', () => {
 
 test('allows additional active deliveries only within the stop and rider capacity limits', () => {
   const rider = {
-    maxPackageCount: 5,
+    maxPackageCount: 10,
     maxPackageWeightKg: 20,
     maxPackageSize: 'LARGE'
   };

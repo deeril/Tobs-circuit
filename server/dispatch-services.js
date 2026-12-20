@@ -2,6 +2,7 @@ import { prioritizeStreetAddressFeatures } from '../src/address-suggestions.js';
 
 const EARTH_RADIUS_KM = 6371;
 const PHOTON_REQUEST_TIMEOUT_MS = 15_000;
+const GEOAPIFY_REQUEST_TIMEOUT_MS = 15_000;
 const PHOTON_USER_AGENT = 'TobsCircuit/1.0 (+https://tobs-circuit.vercel.app)';
 const VALID_ROUTE_PROFILES = new Map([
   ['driving', 'auto'],
@@ -102,6 +103,16 @@ async function fetchJson(url, { signal, timeoutMs = 5000, method = 'GET', header
   }
 }
 
+function validGeocodeFeatures(result) {
+  if (!Array.isArray(result.features)) throw new Error('Address provider returned an invalid response.');
+  return result.features.filter(feature =>
+    feature?.geometry?.type === 'Point'
+    && Array.isArray(feature.geometry.coordinates)
+    && validCoordinates(feature.geometry.coordinates[1], feature.geometry.coordinates[0])
+    && feature.properties && typeof feature.properties === 'object'
+  );
+}
+
 export async function searchPhoton({ baseUrl, query, lat, lng, reverse = false, signal }) {
   if (!baseUrl) throw new Error('Address search is not configured on this server.');
   if (reverse ? !validCoordinates(lat, lng) : typeof query !== 'string' || query.trim().length < 2) {
@@ -115,13 +126,36 @@ export async function searchPhoton({ baseUrl, query, lat, lng, reverse = false, 
     timeoutMs: PHOTON_REQUEST_TIMEOUT_MS,
     headers: { 'User-Agent': PHOTON_USER_AGENT }
   });
-  if (!Array.isArray(result.features)) throw new Error('Address provider returned an invalid response.');
-  const features = result.features.filter(feature =>
-    feature?.geometry?.type === 'Point'
-    && Array.isArray(feature.geometry.coordinates)
-    && validCoordinates(feature.geometry.coordinates[1], feature.geometry.coordinates[0])
-    && feature.properties && typeof feature.properties === 'object'
-  );
+  const features = validGeocodeFeatures(result);
+  return reverse ? features.slice(0, 1) : prioritizeStreetAddressFeatures(features, query);
+}
+
+export async function searchGeoapify({ apiKey, query, lat, lng, reverse = false, signal }) {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('Geoapify address search is not configured on this server.');
+  if (reverse ? !validCoordinates(lat, lng) : typeof query !== 'string' || query.trim().length < 2) {
+    throw new TypeError('The address search request is invalid.');
+  }
+
+  const url = new URL(`https://api.geoapify.com/v1/geocode/${reverse ? 'reverse' : 'autocomplete'}`);
+  url.searchParams.set('format', 'geojson');
+  url.searchParams.set('limit', reverse ? '1' : '10');
+  url.searchParams.set('apiKey', key);
+  if (reverse) {
+    url.searchParams.set('lat', String(lat));
+    url.searchParams.set('lon', String(lng));
+  } else {
+    url.searchParams.set('text', query.trim().slice(0, 160));
+    if (validCoordinates(lat, lng)) {
+      url.searchParams.set('bias', `proximity:${lng},${lat}`);
+    }
+  }
+
+  const result = await fetchJson(url, {
+    signal,
+    timeoutMs: GEOAPIFY_REQUEST_TIMEOUT_MS
+  });
+  const features = validGeocodeFeatures(result);
   return reverse ? features.slice(0, 1) : prioritizeStreetAddressFeatures(features, query);
 }
 
@@ -143,6 +177,47 @@ function buildValhallaRequest(baseUrl, from, to, profile) {
     units: 'kilometers'
   };
   return { root, requestBody };
+}
+
+function geoapifyRoutingMode(profile) {
+  switch (normalizeRouteProfile(profile)) {
+    case 'motorcycle':
+      return 'motorcycle';
+    case 'bicycle':
+      return 'bicycle';
+    case 'pedestrian':
+      return 'walk';
+    default:
+      return 'drive';
+  }
+}
+
+async function getGeoapifyRoadRoute({ apiKey, profile, from, to, signal }) {
+  const url = new URL('https://api.geoapify.com/v1/routing');
+  url.searchParams.set('waypoints', `${from.lat},${from.lng}|${to.lat},${to.lng}`);
+  url.searchParams.set('mode', geoapifyRoutingMode(profile));
+  url.searchParams.set('apiKey', apiKey);
+  const result = await fetchJson(url, { signal, timeoutMs: 15_000 });
+  const feature = result?.features?.[0];
+  const coordinates = feature?.geometry?.coordinates;
+  const distanceMeters = Number(feature?.properties?.distance);
+  const durationSeconds = Number(feature?.properties?.time);
+  if (feature?.geometry?.type !== 'LineString'
+    || !Array.isArray(coordinates) || coordinates.length < 2
+    || coordinates.some(point =>
+      !Array.isArray(point) || !validCoordinates(point[1], point[0]))
+    || !Number.isFinite(distanceMeters) || distanceMeters < 0
+    || !Number.isFinite(durationSeconds) || durationSeconds < 0) {
+    throw new Error('Geoapify returned no usable road route.');
+  }
+  return {
+    provider: 'Geoapify',
+    mode: 'road',
+    warning: null,
+    distanceKm: Number((distanceMeters / 1000).toFixed(2)),
+    durationMinutes: Math.max(1, Math.ceil(durationSeconds / 60)),
+    geometry: { type: 'LineString', coordinates }
+  };
 }
 
 function buildValhallaMatrixRequest(baseUrl, sources, destinations, profile) {
@@ -205,7 +280,14 @@ export async function getRoadRouteMatrix({
   }));
 }
 
-export async function getRoadRoute({ baseUrl, profile = 'auto', from, to, signal }) {
+export async function getRoadRoute({
+  apiKey,
+  baseUrl,
+  profile = 'auto',
+  from,
+  to,
+  signal
+}) {
   if (!validCoordinates(from?.lat, from?.lng) || !validCoordinates(to?.lat, to?.lng)) {
     throw new TypeError('The route coordinates are invalid.');
   }
@@ -218,40 +300,54 @@ export async function getRoadRoute({ baseUrl, profile = 'auto', from, to, signal
     durationMinutes: Math.max(1, Math.ceil(straightLineKm / 20 * 60)),
     geometry: pointsAsLine(from, to)
   });
-  if (!baseUrl) return fallback('Road routing is not configured; showing a straight-line estimate.');
-
-  try {
-    const { root, requestBody } = buildValhallaRequest(baseUrl, from, to, profile);
-    const result = await fetchJson(root, {
-      signal,
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
-    });
-    const trip = result?.trip;
-    const leg = trip?.legs?.[0];
-    const shape = leg?.shape || trip?.shape || '';
-    const coordinates = shape ? decodePolyline(shape) : [[from.lng, from.lat], [to.lng, to.lat]];
-    const distanceKm = Number(trip?.summary?.length ?? leg?.summary?.length);
-    const durationSeconds = Number(trip?.summary?.time ?? leg?.summary?.time);
-    if (!trip || !Number.isFinite(distanceKm) || !Number.isFinite(durationSeconds)
-      || !Array.isArray(coordinates) || coordinates.length < 2
-      || coordinates.some(([lng, lat]) => !validCoordinates(lat, lng))) {
-      return fallback('The routing provider returned no usable road route; showing a straight-line estimate.');
+  const geoapifyKey = String(apiKey || '').trim();
+  const failedProviders = [];
+  if (geoapifyKey) {
+    try {
+      return await getGeoapifyRoadRoute({ apiKey: geoapifyKey, profile, from, to, signal });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failedProviders.push('Geoapify');
     }
-    return {
-      provider: 'Valhalla',
-      mode: 'road',
-      warning: null,
-      distanceKm: Number(distanceKm.toFixed(2)),
-      durationMinutes: Math.max(1, Math.ceil(durationSeconds / 60)),
-      geometry: {
-        type: 'LineString',
-        coordinates: coordinates.map(([lng, lat]) => [lng, lat])
-      }
-    };
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return fallback('Road routing is temporarily unavailable; showing a straight-line estimate.');
   }
+  if (baseUrl) {
+    try {
+      const { root, requestBody } = buildValhallaRequest(baseUrl, from, to, profile);
+      const result = await fetchJson(root, {
+        signal,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody)
+      });
+      const trip = result?.trip;
+      const leg = trip?.legs?.[0];
+      const shape = leg?.shape || trip?.shape || '';
+      const coordinates = shape ? decodePolyline(shape) : [[from.lng, from.lat], [to.lng, to.lat]];
+      const distanceKm = Number(trip?.summary?.length ?? leg?.summary?.length);
+      const durationSeconds = Number(trip?.summary?.time ?? leg?.summary?.time);
+      if (!trip || !Number.isFinite(distanceKm) || !Number.isFinite(durationSeconds)
+        || !Array.isArray(coordinates) || coordinates.length < 2
+        || coordinates.some(([lng, lat]) => !validCoordinates(lat, lng))) {
+        throw new Error('Valhalla returned no usable road route.');
+      }
+      return {
+        provider: 'Valhalla',
+        mode: 'road',
+        warning: null,
+        distanceKm: Number(distanceKm.toFixed(2)),
+        durationMinutes: Math.max(1, Math.ceil(durationSeconds / 60)),
+        geometry: {
+          type: 'LineString',
+          coordinates: coordinates.map(([lng, lat]) => [lng, lat])
+        }
+      };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failedProviders.push('Valhalla');
+    }
+  }
+  if (!geoapifyKey && !baseUrl) {
+    return fallback('Road routing is not configured; showing a straight-line estimate.');
+  }
+  return fallback(`${failedProviders.join(' and ')} routing is temporarily unavailable; showing a straight-line estimate.`);
 }

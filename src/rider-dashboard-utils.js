@@ -1,4 +1,32 @@
 const COMPLETED_RIDE_STATUSES = new Set(['DELIVERED', 'COMPLETED']);
+const TERMINAL_RIDE_STATUSES = new Set([
+  'DELIVERED',
+  'COMPLETED',
+  'FAILED',
+  'UNDELIVERED',
+  'DELIVERY_FAILED',
+  'CANCELLED'
+]);
+
+export function getNextActiveRide(stops, completedRideId) {
+  if (!Array.isArray(stops)) return null;
+
+  return stops
+    .filter(stop => {
+      if (completedRideId !== undefined
+        && completedRideId !== null
+        && String(stop?.id) === String(completedRideId)) return false;
+      return !TERMINAL_RIDE_STATUSES.has(
+        String(stop?.dispatchStatus || stop?.status || '').toUpperCase()
+      );
+    })
+    .sort((left, right) => {
+      const leftSequence = Number(left.routeSequence ?? left.routeOrder);
+      const rightSequence = Number(right.routeSequence ?? right.routeOrder);
+      return (Number.isFinite(leftSequence) ? leftSequence : Number.MAX_SAFE_INTEGER)
+        - (Number.isFinite(rightSequence) ? rightSequence : Number.MAX_SAFE_INTEGER);
+    })[0] || null;
+}
 
 export function getRecordedRiderEarnings(stop) {
   const rawAmount = stop?.riderEarningsNgn;

@@ -9,6 +9,8 @@ export const NOTIFICATION_SOUND_OPTIONS = [
 const STORAGE_PREFIX = 'droplag.notification-sound.';
 const NOTIFICATION_TONE_GAIN = 0.85;
 const RINGBACK_TONE_GAIN = 0.68;
+const RIDER_SEARCH_TONE_GAIN = 0.28;
+const RIDER_SEARCH_ALERT_GAIN = 0.95;
 
 function vibrateForNotification(pattern) {
   if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
@@ -83,6 +85,62 @@ export function playNotificationSound(audioContext, soundId) {
     oscillator.start(toneStart);
     oscillator.stop(toneStart + 0.21);
   }
+}
+
+export function playRiderSearchSound(audioContext, soundType) {
+  if (!audioContext || audioContext.state !== 'running') {
+    throw new Error('Enable notification sound before playing rider search audio.');
+  }
+
+  const soundSets = {
+    searching: {
+      gain: RIDER_SEARCH_TONE_GAIN,
+      vibration: [80],
+      tones: [[587, 0], [784, 0.14]]
+    },
+    found: {
+      gain: RIDER_SEARCH_ALERT_GAIN,
+      vibration: [350, 100, 350, 100, 600],
+      tones: [[880, 0], [1174, 0.22], [1568, 0.44]]
+    },
+    notFound: {
+      gain: RIDER_SEARCH_ALERT_GAIN,
+      vibration: [250, 100, 250],
+      tones: [[988, 0], [659, 0.2], [988, 0.4]]
+    }
+  };
+  const sound = soundSets[soundType];
+  if (!sound) throw new Error('Choose a valid rider search sound.');
+
+  vibrateForNotification(sound.vibration);
+  const startAt = audioContext.currentTime + 0.02;
+  for (const [frequency, delay] of sound.tones) {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    const toneStart = startAt + delay;
+    const toneDuration = soundType === 'searching' ? 0.14 : 0.48;
+    oscillator.type = 'sine';
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, toneStart);
+    gain.gain.linearRampToValueAtTime(sound.gain, toneStart + 0.025);
+    gain.gain.setValueAtTime(sound.gain, toneStart + toneDuration * 0.65);
+    gain.gain.exponentialRampToValueAtTime(0.0001, toneStart + toneDuration);
+    oscillator.connect(gain);
+    gain.connect(audioContext.destination);
+    oscillator.start(toneStart);
+    oscillator.stop(toneStart + toneDuration + 0.01);
+  }
+}
+
+export function startRiderSearchSound(audioContext) {
+  if (!audioContext || audioContext.state !== 'running') {
+    throw new Error('Enable notification sound before starting rider search audio.');
+  }
+  playRiderSearchSound(audioContext, 'searching');
+  const intervalId = window.setInterval(() => {
+    if (audioContext.state === 'running') playRiderSearchSound(audioContext, 'searching');
+  }, 10_000);
+  return () => window.clearInterval(intervalId);
 }
 
 export function startCallRingingTone(audioContext) {

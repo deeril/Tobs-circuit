@@ -17,6 +17,7 @@ import {
   getRoadRoute,
   getRoadRouteMatrix,
   resolvePhotonBaseUrl,
+  searchGeoapify,
   searchPhoton
 } from './server/dispatch-services.js';
 import {
@@ -25,13 +26,17 @@ import {
 } from './server/business-driver-conversations.js';
 import { sequenceStopsByRoad } from './server/dispatch-route-sequencing.js';
 import {
-  MAX_ACTIVE_RIDER_DELIVERIES,
+  hasPendingOfferCapacity,
+  hasCrossBusinessDispatchConsent,
+  isRiderOfferUnexpired,
   riderCanAcceptDeliveryRoute,
-  riderCanCarryDeliveryRoute
+  riderCanCarryDeliveryRoute,
+  riderCanReceiveOfferFromBusiness
 } from './server/dispatch-route-capacity.js';
 import { AUTHORIZED_MAP_RIDERS_SQL } from './server/dispatch-map-query.js';
 import { PUBLIC_MARKETPLACE_DRIVERS_SQL } from './server/dispatch-marketplace-query.js';
 import { getHistoricalRiderLinkError } from './server/historical-rider-link.js';
+import { getXirsysIceServers } from './server/webrtc-ice.js';
 import {
   decryptDeliveryCode,
   encryptDeliveryCode,
@@ -40,10 +45,12 @@ import {
   getDeliveryCodeIssueState,
   hashDeliveryCode,
   hashRecipientPhone,
+  markDeliveryCodeSent,
   normalizeRecipientPhone,
   persistDeliveryCode,
   verifyDeliveryCode
 } from './server/delivery-verification.js';
+import { sendTermiiSms } from './server/termii-sms.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
 import {
   createRealtimeEventBus,
@@ -67,7 +74,7 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const REMEMBERED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const superAdminEmail = 'ayodeletobs@gmail.com';
 const DRIVER_TERMS_VERSION = 'tobs-driver-rider-terms-2026-11-16-v1';
-const DRIVER_DATA_NOTICE_VERSION = 'tobs-driver-data-notice-2026-11-16-v1';
+const DRIVER_DATA_NOTICE_VERSION = 'tobs-driver-data-notice-2026-12-20-v2';
 const sessions = new Map();
 const rateLimits = new Map();
 const frontendOrigin = process.env.FRONTEND_ORIGIN || 'https://deeril.github.io';
@@ -242,7 +249,8 @@ function readStore() {
     supportThreads: Array.isArray(parsed.supportThreads) ? parsed.supportThreads : [],
     superAdminChallenges: Array.isArray(parsed.superAdminChallenges) ? parsed.superAdminChallenges : [],
     deliveryOffers: Array.isArray(parsed.deliveryOffers) ? parsed.deliveryOffers : [],
-    deliveryAssignments: Array.isArray(parsed.deliveryAssignments) ? parsed.deliveryAssignments : []
+    deliveryAssignments: Array.isArray(parsed.deliveryAssignments) ? parsed.deliveryAssignments : [],
+    dispatchNotifications: Array.isArray(parsed.dispatchNotifications) ? parsed.dispatchNotifications : []
   };
 }
 
@@ -882,6 +890,58 @@ function deliveryVerificationSecret() {
   return 'local-delivery-verification-secret';
 }
 
+function termiiConfiguration() {
+  return {
+    apiKey: process.env.TERMII_API_KEY || '',
+    baseUrl: process.env.TERMII_BASE_URL || '',
+    senderId: process.env.TERMII_SENDER_ID || ''
+  };
+}
+
+function deliveryStatusMessage(status) {
+  switch (String(status || '').toUpperCase()) {
+    case 'RIDER_ACCEPTED':
+      return 'DropLag update: A rider has accepted your delivery. You will receive another update when it is on the way.';
+    case 'HEADING_TO_PICKUP':
+      return 'DropLag update: Your rider is on the way to collect your delivery.';
+    case 'HEADING_TO_DESTINATION':
+      return 'DropLag update: Your delivery has been picked up and is on the way to you.';
+    case 'DELIVERED':
+      return 'DropLag update: Your delivery has been completed. Thank you for using DropLag.';
+    case 'FAILED':
+    case 'CANCELLED':
+      return 'DropLag update: There has been a change to your delivery. Please contact the sender for assistance.';
+    default:
+      return '';
+  }
+}
+
+async function sendDeliveryStatusUpdates(stops, status) {
+  const message = deliveryStatusMessage(status);
+  if (!message || stops.length === 0) return '';
+  const config = termiiConfiguration();
+  if (!config.apiKey || !config.baseUrl || !config.senderId) {
+    return 'Recipient SMS was not sent because Termii is not fully configured.';
+  }
+  const failures = [];
+  for (const stop of stops) {
+    const phone = normalizeRecipientPhone(stop.receiverPhone);
+    if (!phone) {
+      failures.push(stop.id);
+      continue;
+    }
+    try {
+      await sendTermiiSms({ ...config, phone, message });
+    } catch (error) {
+      console.error(`Termii could not send a ${status} update for delivery ${stop.id}:`, error.message);
+      failures.push(stop.id);
+    }
+  }
+  return failures.length
+    ? `Recipient SMS could not be sent for ${failures.length} delivery status update${failures.length === 1 ? '' : 's'}.`
+    : '';
+}
+
 function validCoordinates(lat, lng) {
   return Number.isFinite(lat) && lat >= -90 && lat <= 90
     && Number.isFinite(lng) && lng >= -180 && lng <= 180;
@@ -960,12 +1020,64 @@ function getActiveStoreDeliveriesForRider(riderId) {
   );
 }
 
+function storeBusinessAllowsCrossBusinessDispatch(businessId) {
+  return store.users.some(user =>
+    user.id === businessId
+    && user.role === 'ADMIN'
+    && user.allowsCrossBusinessBatch === true
+  );
+}
+
 function riderCanAcceptStoreDeliveries(rider, incomingStops) {
   const activeStops = getActiveStoreDeliveriesForRider(rider.id);
-  if (activeStops.some(activeStop =>
-    incomingStops.some(incomingStop => incomingStop.ownerAdminId !== activeStop.ownerAdminId)
+  if (!hasCrossBusinessDispatchConsent(
+    rider,
+    [...activeStops, ...incomingStops].map(stop => stop.ownerAdminId),
+    storeBusinessAllowsCrossBusinessDispatch
   )) return false;
   return riderCanAcceptDeliveryRoute(rider, activeStops, incomingStops);
+}
+
+function riderCanReceiveStoreDeliveries(rider, incomingStops) {
+  const activeStops = getActiveStoreDeliveriesForRider(rider.id);
+  if (!hasCrossBusinessDispatchConsent(
+    rider,
+    [...activeStops, ...incomingStops].map(stop => stop.ownerAdminId),
+    storeBusinessAllowsCrossBusinessDispatch
+  )) return false;
+  return riderCanCarryDeliveryRoute(rider, incomingStops);
+}
+
+function getPendingStoreOfferCount(riderId) {
+  const now = Date.now();
+  return store.deliveryOffers.filter(offer =>
+    offer.status === 'OPEN'
+    && isRiderOfferUnexpired(offer, riderId, now)
+    && offer.riderIds.includes(riderId)
+    && !offer.rejectedByIds.includes(riderId)
+  ).length;
+}
+
+function addStoreDispatchNotification(recipientId, deliveryId, notificationType, payload = {}) {
+  store.dispatchNotifications.push({
+    id: crypto.randomUUID(),
+    recipientId,
+    deliveryId,
+    notificationType,
+    payload,
+    createdAt: new Date().toISOString(),
+    readAt: null
+  });
+}
+
+function notifyStoreRidersOfferTaken(riderIds, deliveryId, winningRiderId, businessName) {
+  for (const riderId of new Set(riderIds)) {
+    if (riderId === winningRiderId) continue;
+    addStoreDispatchNotification(riderId, deliveryId, 'OFFER_TAKEN', {
+      businessName,
+      message: 'Another rider accepted this delivery.'
+    });
+  }
 }
 
 async function notifyDeliveryParticipants(client, deliveryId, notificationType, payload = {}) {
@@ -1001,6 +1113,25 @@ async function notifyRiderOfOffer(client, riderId, deliveryId, offerId, business
     deliveryId,
     JSON.stringify({ offerId, businessName, stopCount })
   ]);
+}
+
+async function notifyRidersOfferTaken(client, riderIds, deliveryId, winningRiderId, businessName) {
+  for (const riderId of new Set(riderIds)) {
+    if (riderId === winningRiderId) continue;
+    await client.query(`
+      INSERT INTO dispatch_notifications
+        (notification_id, recipient_id, delivery_id, notification_type, payload)
+      VALUES ($1, $2, $3, 'OFFER_TAKEN', $4::jsonb)
+    `, [
+      crypto.randomUUID(),
+      riderId,
+      deliveryId,
+      JSON.stringify({
+        businessName,
+        message: 'Another rider accepted this delivery.'
+      })
+    ]);
+  }
 }
 
 async function syncDispatchDelivery(client, stop) {
@@ -1116,12 +1247,17 @@ async function hasCurrentDeliveryVerification(client, stop) {
   return rowCount > 0;
 }
 
-async function filterRelationalCandidatesByCapacity(client, candidates, incomingDeliveryIds) {
+async function filterRelationalCandidatesByCapacity(
+  client,
+  candidates,
+  incomingDeliveryIds,
+  { forOfferCreation = false } = {}
+) {
   if (!candidates.length || !incomingDeliveryIds.length) return [];
   const riderIds = [...new Set(candidates.map(candidate => candidate.rider_id))];
   const deliveryIds = [...new Set(incomingDeliveryIds)];
   const { rows: profiles } = await client.query(`
-    SELECT rider_id, max_package_count, max_package_weight_kg, max_package_size,
+    SELECT rider_id, is_active, is_available, max_package_count, max_package_weight_kg, max_package_size,
            accepts_cross_business_batches
     FROM rider_dispatch_profiles
     WHERE rider_id = ANY($1::text[])
@@ -1156,6 +1292,27 @@ async function filterRelationalCandidatesByCapacity(client, candidates, incoming
     FROM dispatch_business_batch_preferences
     WHERE business_id = ANY($1::text[])
   `, [businessIds]);
+  const pendingByRider = new Map();
+  if (forOfferCreation) {
+    const { rows: pendingOffers } = await client.query(`
+      SELECT rider_id, COUNT(*)::integer AS pending_offer_count
+      FROM (
+        SELECT DISTINCT rider_id, 'single:' || batch_id::text AS offer_key
+        FROM dispatch_offers
+        WHERE rider_id = ANY($1::text[]) AND status = 'PENDING'
+          AND (expires_at IS NULL OR expires_at > NOW())
+        UNION
+        SELECT DISTINCT rider_id, 'group:' || batch_offer_id::text AS offer_key
+        FROM delivery_batch_offers
+        WHERE rider_id = ANY($1::text[]) AND status = 'PENDING'
+          AND (expires_at IS NULL OR expires_at > NOW())
+      ) AS pending
+      GROUP BY rider_id
+    `, [riderIds]);
+    for (const offer of pendingOffers) {
+      pendingByRider.set(offer.rider_id, Number(offer.pending_offer_count));
+    }
+  }
   const profilesByRider = new Map(profiles.map(profile => [profile.rider_id, profile]));
   const activeByRider = new Map();
   for (const delivery of activeDeliveries) {
@@ -1170,7 +1327,7 @@ async function filterRelationalCandidatesByCapacity(client, candidates, incoming
 
   return candidates.filter(candidate => {
     const profile = profilesByRider.get(candidate.rider_id);
-    if (!profile) return false;
+    if (!profile || profile.is_active !== true || profile.is_available !== true) return false;
     const active = activeByRider.get(candidate.rider_id) || [];
     const routeBusinesses = new Set([
       ...incomingBusinesses,
@@ -1181,10 +1338,20 @@ async function filterRelationalCandidatesByCapacity(client, candidates, incoming
         || [...routeBusinesses].some(businessId => preferenceByBusiness.get(businessId) !== true))) {
       return false;
     }
+    if (forOfferCreation) {
+      return riderCanCarryDeliveryRoute(profile, incomingDeliveries)
+        && hasPendingOfferCapacity(pendingByRider.get(candidate.rider_id) || 0);
+    }
     return riderCanAcceptDeliveryRoute(profile, active, incomingDeliveries);
   }).map(candidate => ({
     ...candidate,
-    active_delivery_count: (activeByRider.get(candidate.rider_id) || []).length
+    active_delivery_count: (activeByRider.get(candidate.rider_id) || []).length,
+    pending_offer_count: pendingByRider.get(candidate.rider_id) || 0,
+    can_accept_now: riderCanAcceptDeliveryRoute(
+      profilesByRider.get(candidate.rider_id),
+      activeByRider.get(candidate.rider_id) || [],
+      incomingDeliveries
+    )
   }));
 }
 
@@ -1266,7 +1433,12 @@ async function findRelationalCandidates(
     Number(row.distance_km) <= radiusKm
     && isWithinSearchCells(cells, Number(row.rider_lat), Number(row.rider_lng))
   );
-  return filterRelationalCandidatesByCapacity(client, nearbyRows, incomingDeliveryIds);
+  return filterRelationalCandidatesByCapacity(
+    client,
+    nearbyRows,
+    incomingDeliveryIds,
+    { forOfferCreation: true }
+  );
 }
 
 async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, riderId, relational = false }) {
@@ -1303,7 +1475,7 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
           AND offer.business_id = $3
           AND offer.rider_id = $4
           AND offer.status = 'PENDING'
-          AND offer.expires_at > NOW()
+          AND (offer.expires_at IS NULL OR offer.expires_at > NOW())
           AND delivery.status NOT IN ('DELIVERED', 'FAILED', 'CANCELLED')
           AND location.recorded_at >= NOW() - INTERVAL '90 seconds'
           AND (delivery.zone_id IS NULL OR profile.zone_id IS NULL
@@ -1321,6 +1493,10 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
         RETURNING assignment_id
       `, [offerId, deliveryId, ownerAdminId, riderId]);
       if (rows.length !== 1) return false;
+      const { rows: offeredRiders } = await databaseRequestClient.query(`
+        SELECT DISTINCT rider_id FROM dispatch_offers
+        WHERE batch_id = $1::uuid AND status = 'PENDING'
+      `, [offerId]);
 
       const { rows: reassignedRecords } = await databaseRequestClient.query(`
         UPDATE delivery_assignments
@@ -1348,6 +1524,13 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
             responded_at = CASE WHEN rider_id = $2 THEN NOW() ELSE responded_at END
         WHERE batch_id = $1::uuid AND status = 'PENDING'
       `, [offerId, riderId]);
+      await notifyRidersOfferTaken(
+        databaseRequestClient,
+        offeredRiders.map(row => row.rider_id),
+        deliveryId,
+        riderId,
+        store.users.find(user => user.id === ownerAdminId)?.orgName || 'Business'
+      );
       await databaseRequestClient.query(`
         UPDATE dispatch_deliveries SET status = 'RIDER_ACCEPTED', updated_at = NOW()
         WHERE delivery_id = $1 AND business_id = $2
@@ -1368,14 +1551,8 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
       await notifyDeliveryParticipants(databaseRequestClient, deliveryId, 'RIDER_ACCEPTED', { riderId });
       return true;
     }
-    const activeStops = store.stops.filter(stop =>
-      stop.assignedDriverId === riderId
-      && !['DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED']
-        .includes(String(stop.dispatchStatus || stop.status || '').toUpperCase())
-    );
     const incomingStop = store.stops.find(stop => stop.id === deliveryId);
-    if (!incomingStop || !riderCanAcceptDeliveryRoute(rider, activeStops, [incomingStop])
-      || activeStops.some(stop => stop.ownerAdminId !== ownerAdminId)) return false;
+    if (!incomingStop || !riderCanAcceptStoreDeliveries(rider, [incomingStop])) return false;
     const { rowCount } = await databaseRequestClient.query(`
       INSERT INTO tobs_delivery_assignments
         (delivery_id, offer_id, owner_admin_id, rider_id)
@@ -1385,14 +1562,8 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
     return rowCount === 1;
   }
 
-  const activeStops = store.stops.filter(stop =>
-    stop.assignedDriverId === riderId
-    && !['DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED']
-      .includes(String(stop.dispatchStatus || stop.status || '').toUpperCase())
-  );
   const incomingStop = store.stops.find(stop => stop.id === deliveryId);
-  if (!incomingStop || !riderCanAcceptDeliveryRoute(rider, activeStops, [incomingStop])
-    || activeStops.some(stop => stop.ownerAdminId !== ownerAdminId)) return false;
+  if (!incomingStop || !riderCanAcceptStoreDeliveries(rider, [incomingStop])) return false;
   store.deliveryAssignments.push({
     deliveryId,
     offerId,
@@ -1539,12 +1710,24 @@ async function acceptRelationalDeliveryBatch({ batchOfferId, rider, request }) {
       UPDATE delivery_batch_offers
       SET status = 'ACCEPTED', accepted_at = NOW()
       WHERE batch_offer_id = $1 AND rider_id = $2
-        AND status = 'PENDING' AND expires_at > NOW()
+        AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > NOW())
       RETURNING batch_offer_id
     `, [batch.batch_offer_id, rider.id]);
     if (acceptedBatch.length !== 1) {
       return reject(409, 'This grouped offer is no longer available.');
     }
+    const { rows: competingBatchRiders } = await client.query(`
+      SELECT DISTINCT batch.rider_id
+      FROM delivery_batch_offers AS batch
+      JOIN delivery_batch_offer_items AS item
+        ON item.batch_offer_id = batch.batch_offer_id
+      WHERE item.delivery_id = ANY($1::text[])
+        AND batch.status = 'PENDING'
+      UNION
+      SELECT DISTINCT rider_id
+      FROM dispatch_offers
+      WHERE delivery_id = ANY($1::text[]) AND status = 'PENDING'
+    `, [deliveryIds]);
     const assignmentRows = [];
     for (const delivery of deliveries) {
       const { rows } = await client.query(`
@@ -1578,6 +1761,13 @@ async function acceptRelationalDeliveryBatch({ batchOfferId, rider, request }) {
       SET status = 'CANCELLED', responded_at = NOW()
       WHERE delivery_id = ANY($1::text[]) AND status = 'PENDING'
     `, [deliveryIds]);
+    await notifyRidersOfferTaken(
+      client,
+      competingBatchRiders.map(row => row.rider_id),
+      deliveryIds[0],
+      rider.id,
+      store.users.find(user => user.id === deliveries[0].business_id)?.orgName || 'Business'
+    );
     await client.query(`
       UPDATE dispatch_deliveries
       SET status = $2, updated_at = NOW()
@@ -2926,7 +3116,7 @@ app.get('/api/dispatch/map-riders', requireUser, requireAdmin, rateLimit({ windo
     const pendingOffers = store.deliveryOffers.filter(offer =>
       offer.ownerAdminId === request.user.id
       && offer.status === 'OPEN'
-      && new Date(offer.expiresAt).getTime() > now
+      && (offer.expiresAt == null || new Date(offer.expiresAt).getTime() > now)
     );
     for (const offer of pendingOffers) {
       const stop = store.stops.find(item =>
@@ -2934,7 +3124,9 @@ app.get('/api/dispatch/map-riders', requireUser, requireAdmin, rateLimit({ windo
       );
       if (!stop) continue;
       for (const riderId of offer.riderIds) {
-        if (offer.rejectedByIds.includes(riderId) || activeDeliveryByRider.has(riderId)) continue;
+        if (offer.rejectedByIds.includes(riderId)
+          || activeDeliveryByRider.has(riderId)
+          || !isRiderOfferUnexpired(offer, riderId, now)) continue;
         const rider = store.users.find(user => user.id === riderId && user.role === 'DRIVER');
         if (!rider || rider.status !== 'ACTIVE' || rider.isAvailable !== true
           || rider.isTracking !== true || !validCoordinates(rider.lat, rider.lng)) continue;
@@ -3016,7 +3208,8 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
         pickup?.lng ?? 0,
         Boolean(businessOrigin),
         Boolean(pickup),
-        request.user.id
+        request.user.id,
+        7
       ]);
       candidates = rows;
     } catch (error) {
@@ -3025,18 +3218,21 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
     }
   } else {
     candidates = store.users.filter(driver => {
+      const activeStops = getActiveStoreDeliveriesForRider(driver.id);
       if (driver.role !== 'DRIVER' || driver.status !== 'ACTIVE'
         || driver.driverProfileComplete === false
         || driver.isAvailable !== true
         || driver.isTracking !== true || !validCoordinates(driver.lat, driver.lng)
-        || getActiveStoreDeliveriesForRider(driver.id).length >= MAX_ACTIVE_RIDER_DELIVERIES
-        || getActiveStoreDeliveriesForRider(driver.id).some(stop =>
-          stop.ownerAdminId !== request.user.id
+        || !riderCanReceiveOfferFromBusiness(
+          driver,
+          activeStops,
+          request.user.id,
+          storeBusinessAllowsCrossBusinessDispatch
         )) return false;
       const updatedAt = new Date(driver.locationUpdatedAt || '').getTime();
       if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) return false;
       const distanceKm = Math.min(...searchPoints.map(point => distanceInKilometers(point, driver)));
-      return distanceKm <= 5;
+      return distanceKm <= 7;
     }).map(driver => ({
       rider_id: driver.id,
       name: driver.name,
@@ -3047,11 +3243,12 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
       lng: driver.lng,
       location_updated_at: driver.locationUpdatedAt,
       distance_km: Math.min(...searchPoints.map(point => distanceInKilometers(point, driver))),
-      active_delivery_count: getActiveStoreDeliveriesForRider(driver.id).length
+      active_delivery_count: getActiveStoreDeliveriesForRider(driver.id).length,
+      pending_offer_count: getPendingStoreOfferCount(driver.id)
     }));
   }
   const safeDrivers = candidates
-    .filter(driver => Number(driver.distance_km) <= 5)
+    .filter(driver => Number(driver.distance_km) <= 7)
     .map(driver => ({
       id: driver.rider_id,
       name: driver.name || 'DropLag driver',
@@ -3059,6 +3256,7 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
       vehicleType: driver.vehicle_type || '',
       zone: driver.zone || '',
       activeDeliveryCount: Number(driver.active_delivery_count) || 0,
+      pendingOfferCount: Number(driver.pending_offer_count) || 0,
       lat: Number(driver.lat),
       lng: Number(driver.lng),
       locationUpdatedAt: new Date(driver.location_updated_at).toISOString(),
@@ -3079,18 +3277,18 @@ app.get('/api/geocode/search', rateLimit({ limit: 30 }), async (request, respons
   if ((lat !== undefined || lng !== undefined) && !validCoordinates(lat, lng)) {
     return response.status(400).json({ error: 'The address search location is invalid.' });
   }
+  const geoapifyApiKey = String(process.env.GEOAPIFY_API_KEY || '').trim();
   const baseUrl = resolvePhotonBaseUrl(process.env.PHOTON_BASE_URL);
+  const provider = geoapifyApiKey ? 'geoapify' : 'photon';
   try {
-    const features = await searchPhoton({ baseUrl, query: q, lat, lng });
+    const features = geoapifyApiKey
+      ? await searchGeoapify({ apiKey: geoapifyApiKey, query: q, lat, lng })
+      : await searchPhoton({ baseUrl, query: q, lat, lng });
     response.setHeader('Cache-Control', 'private, no-store');
-    return response.json({ features });
+    return response.json({ features, provider });
   } catch (error) {
     console.error('Address search provider failed:', error.message);
-    return response.status(baseUrl ? 502 : 503).json({
-      error: baseUrl
-        ? 'Address suggestions are temporarily unavailable.'
-        : 'Address search is not configured on this server.'
-    });
+    return response.status(502).json({ error: 'Address suggestions are temporarily unavailable.' });
   }
 });
 
@@ -3100,18 +3298,18 @@ app.get('/api/geocode/reverse', rateLimit({ limit: 20 }), async (request, respon
   if (!validCoordinates(lat, lng)) {
     return response.status(400).json({ error: 'The reverse-geocoding coordinates are invalid.' });
   }
+  const geoapifyApiKey = String(process.env.GEOAPIFY_API_KEY || '').trim();
   const baseUrl = resolvePhotonBaseUrl(process.env.PHOTON_BASE_URL);
+  const provider = geoapifyApiKey ? 'geoapify' : 'photon';
   try {
-    const features = await searchPhoton({ baseUrl, lat, lng, reverse: true });
+    const features = geoapifyApiKey
+      ? await searchGeoapify({ apiKey: geoapifyApiKey, lat, lng, reverse: true })
+      : await searchPhoton({ baseUrl, lat, lng, reverse: true });
     response.setHeader('Cache-Control', 'private, no-store');
-    return response.json({ features });
+    return response.json({ features, provider });
   } catch (error) {
     console.error('Reverse-geocoding provider failed:', error.message);
-    return response.status(baseUrl ? 502 : 503).json({
-      error: baseUrl
-        ? 'Reverse geocoding is temporarily unavailable.'
-        : 'Address search is not configured on this server.'
-    });
+    return response.status(502).json({ error: 'Reverse geocoding is temporarily unavailable.' });
   }
 });
 
@@ -3128,6 +3326,7 @@ app.get('/api/routing/route', requireUser, rateLimit({ limit: 30 }), async (requ
   }
   try {
     const route = await getRoadRoute({
+      apiKey: process.env.GEOAPIFY_API_KEY,
       baseUrl: routingBaseUrl,
       profile: routingProfile,
       from,
@@ -3564,7 +3763,7 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
         SELECT batch_id, COUNT(*)::integer AS rider_count
         FROM dispatch_offers
         WHERE delivery_id = $1 AND business_id = $2
-          AND status = 'PENDING' AND expires_at > NOW()
+          AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > NOW())
         GROUP BY batch_id
         ORDER BY MAX(created_at) DESC
         LIMIT 1
@@ -3575,7 +3774,7 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
         JOIN delivery_batch_offer_items AS item
           ON item.batch_offer_id = batch.batch_offer_id
         WHERE item.delivery_id = $1 AND item.business_id = $2
-          AND batch.status = 'PENDING' AND batch.expires_at > NOW()
+          AND batch.status = 'PENDING' AND (batch.expires_at IS NULL OR batch.expires_at > NOW())
         GROUP BY batch.batch_offer_id
         ORDER BY MAX(batch.created_at) DESC
         LIMIT 1
@@ -3599,28 +3798,29 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
       }
 
       let radiusKm = 0;
-      let eligibleRiders = [];
+      const discoveredRiders = new Map();
       for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
-        eligibleRiders = await findRelationalCandidates(
+        const candidates = await findRelationalCandidates(
           client,
           stop.id,
           radius,
           selectedRiderId,
           businessOrigin
         );
-        if (eligibleRiders.length) {
-          radiusKm = radius;
-          break;
-        }
+        for (const candidate of candidates) discoveredRiders.set(candidate.rider_id, candidate);
+        radiusKm = radius;
+        if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
       }
+      const eligibleRiders = [...discoveredRiders.values()];
       if (!eligibleRiders.length) {
         await client.query('RELEASE SAVEPOINT dispatch_offer_create');
         return response.json({ offerId: null, riderCount: 0, reused: false });
       }
 
       const batchId = crypto.randomUUID();
-      const expiresAt = new Date(now + 2 * 60 * 1000).toISOString();
+      const timedExpiry = new Date(now + 2 * 60 * 1000).toISOString();
       for (const candidate of eligibleRiders) {
+        const expiresAt = candidate.can_accept_now ? timedExpiry : null;
         await client.query(`
           INSERT INTO dispatch_offers (
             offer_id, batch_id, delivery_id, business_id, rider_id,
@@ -3658,9 +3858,13 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
         rejectedByIds: [],
         status: 'OPEN',
         searchRadiusKm: radiusKm,
+        expiresAtByRider: Object.fromEntries(eligibleRiders.map(candidate => [
+          candidate.rider_id,
+          candidate.can_accept_now ? timedExpiry : null
+        ])),
         businessOrigin,
         createdAt: new Date(now).toISOString(),
-        expiresAt
+        expiresAt: eligibleRiders.some(candidate => !candidate.can_accept_now) ? null : timedExpiry
       });
       stop.dispatchStatus = 'FINDING_RIDER';
       stop.dispatchStatusHistory = [
@@ -3699,7 +3903,7 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
     offer.stopId === stop.id
     && offer.ownerAdminId === request.user.id
     && offer.status === 'OPEN'
-    && new Date(offer.expiresAt).getTime() > now
+    && (offer.expiresAt == null || new Date(offer.expiresAt).getTime() > now)
     && offer.riderIds.some(riderId => !offer.rejectedByIds.includes(riderId))
   );
   if (activeOffer) {
@@ -3710,31 +3914,40 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
     { lat: stop.pickupLat, lng: stop.pickupLng },
     ...(businessOrigin ? [businessOrigin] : [])
   ];
-  const h3Cells = new Set(searchPoints.flatMap(point =>
-    [...cellsWithinRadius(point.lat, point.lng, 5)]
-  ));
-  const eligibleRiders = store.users.filter(rider => {
-    if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
-      || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
-      || rider.isAvailable !== true
-      || !rider.isTracking || !validCoordinates(rider.lat, rider.lng)) return false;
-    if (stop.requiredVehicleType
-      && String(rider.vehicleType || '').toUpperCase() !== stop.requiredVehicleType) return false;
-    if (!riderCanAcceptStoreDeliveries(rider, [stop])) return false;
-    const updatedAt = new Date(rider.locationUpdatedAt || '').getTime();
-    if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) return false;
-    if (!isWithinSearchCells(h3Cells, rider.lat, rider.lng)) return false;
-    return searchPoints.some(point => distanceInKilometers(
-      { lat: rider.lat, lng: rider.lng },
-      point
-    ) <= 5);
-  }).sort((left, right) =>
-    Math.min(...searchPoints.map(point =>
-      distanceInKilometers({ lat: left.lat, lng: left.lng }, point)
-    )) - Math.min(...searchPoints.map(point =>
-      distanceInKilometers({ lat: right.lat, lng: right.lng }, point)
-    ))
-  );
+  const discoveredRiders = new Map();
+  let radiusKm = 0;
+  for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
+    const h3Cells = new Set(searchPoints.flatMap(point =>
+      [...cellsWithinRadius(point.lat, point.lng, radius)]
+    ));
+    for (const rider of store.users) {
+      if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
+        || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
+        || rider.isAvailable !== true || !rider.isTracking
+        || !validCoordinates(rider.lat, rider.lng)
+        || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))) continue;
+      if (stop.requiredVehicleType
+        && String(rider.vehicleType || '').toUpperCase() !== stop.requiredVehicleType) continue;
+      if (!riderCanReceiveStoreDeliveries(rider, [stop])) continue;
+      const updatedAt = new Date(rider.locationUpdatedAt || '').getTime();
+      if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) continue;
+      if (!isWithinSearchCells(h3Cells, rider.lat, rider.lng)) continue;
+      const distanceKm = Math.min(...searchPoints.map(point => distanceInKilometers(
+        { lat: rider.lat, lng: rider.lng },
+        point
+      )));
+      if (distanceKm > radius) continue;
+      discoveredRiders.set(rider.id, {
+        rider,
+        distanceKm,
+        can_accept_now: riderCanAcceptStoreDeliveries(rider, [stop])
+      });
+    }
+    radiusKm = radius;
+    if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
+  }
+  const eligibleRiders = [...discoveredRiders.values()]
+    .sort((left, right) => left.distanceKm - right.distanceKm);
 
   store.deliveryOffers = store.deliveryOffers.map(offer =>
     offer.stopId === stop.id && offer.status === 'OPEN'
@@ -3750,13 +3963,19 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
     id: crypto.randomUUID(),
     stopId: stop.id,
     ownerAdminId: request.user.id,
-    riderIds: eligibleRiders.map(rider => rider.id),
+    riderIds: eligibleRiders.map(candidate => candidate.rider.id),
     rejectedByIds: [],
     status: 'OPEN',
-    searchRadiusKm: 5,
+    searchRadiusKm: radiusKm,
+    expiresAtByRider: Object.fromEntries(eligibleRiders.map(candidate => [
+      candidate.rider.id,
+      candidate.can_accept_now ? new Date(now + 2 * 60 * 1000).toISOString() : null
+    ])),
     businessOrigin,
     createdAt: new Date().toISOString(),
-    expiresAt: new Date(now + 2 * 60 * 1000).toISOString()
+    expiresAt: eligibleRiders.some(candidate => !candidate.can_accept_now)
+      ? null
+      : new Date(now + 2 * 60 * 1000).toISOString()
   };
   store.deliveryOffers.push(offer);
   stop.dispatchStatus = 'FINDING_RIDER';
@@ -3874,7 +4093,7 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
       const { rows: existingOffers } = await client.query(`
         SELECT batch.batch_offer_id, batch.rider_id
         FROM delivery_batch_offers AS batch
-        WHERE batch.status = 'PENDING' AND batch.expires_at > NOW()
+        WHERE batch.status = 'PENDING' AND (batch.expires_at IS NULL OR batch.expires_at > NOW())
           AND (
             SELECT COUNT(*) FROM delivery_batch_offer_items AS item
             WHERE item.batch_offer_id = batch.batch_offer_id
@@ -3897,8 +4116,8 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
         });
       }
 
-      let eligibleRiders = [];
       let radiusKm = 0;
+      const discoveredRiders = new Map();
       for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
         const candidates = await findRelationalCandidates(
           client,
@@ -3908,17 +4127,11 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
           businessOrigin,
           stopIds
         );
-        if (!candidates.length) continue;
-        eligibleRiders = await filterRelationalCandidatesByCapacity(
-          client,
-          candidates,
-          stopIds
-        );
-        if (eligibleRiders.length) {
-          radiusKm = radius;
-          break;
-        }
+        for (const candidate of candidates) discoveredRiders.set(candidate.rider_id, candidate);
+        radiusKm = radius;
+        if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
       }
+      const eligibleRiders = [...discoveredRiders.values()];
       if (!eligibleRiders.length) {
         await client.query('RELEASE SAVEPOINT route_offer_create');
         savepointOpen = false;
@@ -3940,7 +4153,7 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
               AND item.delivery_id = ANY($1::text[])
           )
       `, [stopIds]);
-      const expiresAt = new Date(now + 2 * 60 * 1000).toISOString();
+      const timedExpiry = new Date(now + 2 * 60 * 1000).toISOString();
       const route = {
         type: 'SAME_BUSINESS_MULTI_STOP',
         stopIds,
@@ -3953,6 +4166,7 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
         searchRadiusKm: radiusKm
       };
       for (const candidate of eligibleRiders) {
+        const expiresAt = candidate.can_accept_now ? timedExpiry : null;
         const batchOfferId = crypto.randomUUID();
         await client.query(`
           INSERT INTO delivery_batch_offers
@@ -4016,7 +4230,7 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
   const matchingOffer = store.deliveryOffers.find(offer =>
     offer.ownerAdminId === request.user.id
     && offer.status === 'OPEN'
-    && new Date(offer.expiresAt).getTime() > now
+    && (offer.expiresAt == null || new Date(offer.expiresAt).getTime() > now)
     && Array.isArray(offer.stopIds)
     && offer.stopIds.length === stopIds.length
     && offer.stopIds.every((id, index) => id === stopIds[index])
@@ -4033,27 +4247,39 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
     { lat: firstStop.pickupLat, lng: firstStop.pickupLng },
     ...(businessOrigin ? [businessOrigin] : [])
   ];
-  const h3Cells = new Set(searchPoints.flatMap(point =>
-    [...cellsWithinRadius(point.lat, point.lng, 5)]
-  ));
-  const eligibleRiders = store.users.filter(rider => {
-    if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
-      || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
-      || rider.isAvailable !== true
-      || !rider.isTracking || !validCoordinates(rider.lat, rider.lng)
-      || (firstStop.requiredVehicleType
-        && String(rider.vehicleType || '').toUpperCase() !== firstStop.requiredVehicleType)
-      || !riderCanAcceptStoreDeliveries(rider, routeStops)) return false;
-    const locationUpdatedAt = new Date(rider.locationUpdatedAt || '').getTime();
-    if (!Number.isFinite(locationUpdatedAt) || now - locationUpdatedAt >= 90_000) return false;
-    if (!isWithinSearchCells(h3Cells, rider.lat, rider.lng)) return false;
-    return searchPoints.some(point =>
-      distanceInKilometers({ lat: rider.lat, lng: rider.lng }, point) <= 5
-    );
-  }).sort((left, right) =>
-    Math.min(...searchPoints.map(point => distanceInKilometers(left, point)))
-      - Math.min(...searchPoints.map(point => distanceInKilometers(right, point)))
-  );
+  const discoveredRiders = new Map();
+  let radiusKm = 0;
+  for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
+    const h3Cells = new Set(searchPoints.flatMap(point =>
+      [...cellsWithinRadius(point.lat, point.lng, radius)]
+    ));
+    for (const rider of store.users) {
+      if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
+        || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
+        || rider.isAvailable !== true || !rider.isTracking
+        || !validCoordinates(rider.lat, rider.lng)
+        || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))
+        || (firstStop.requiredVehicleType
+          && String(rider.vehicleType || '').toUpperCase() !== firstStop.requiredVehicleType)
+        || !riderCanReceiveStoreDeliveries(rider, routeStops)) continue;
+      const locationUpdatedAt = new Date(rider.locationUpdatedAt || '').getTime();
+      if (!Number.isFinite(locationUpdatedAt) || now - locationUpdatedAt >= 90_000) continue;
+      if (!isWithinSearchCells(h3Cells, rider.lat, rider.lng)) continue;
+      const distanceKm = Math.min(...searchPoints.map(point =>
+        distanceInKilometers({ lat: rider.lat, lng: rider.lng }, point)
+      ));
+      if (distanceKm > radius) continue;
+      discoveredRiders.set(rider.id, {
+        rider,
+        distanceKm,
+        can_accept_now: riderCanAcceptStoreDeliveries(rider, routeStops)
+      });
+    }
+    radiusKm = radius;
+    if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
+  }
+  const eligibleRiders = [...discoveredRiders.values()]
+    .sort((left, right) => left.distanceKm - right.distanceKm);
   if (!eligibleRiders.length) {
     return response.json({ offerId: null, riderCount: 0, reused: false });
   }
@@ -4069,13 +4295,19 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
     stopId: firstStop.id,
     stopIds,
     ownerAdminId: request.user.id,
-    riderIds: eligibleRiders.map(rider => rider.id),
+    riderIds: eligibleRiders.map(candidate => candidate.rider.id),
     rejectedByIds: [],
     status: 'OPEN',
-    searchRadiusKm: 5,
+    searchRadiusKm: radiusKm,
+    expiresAtByRider: Object.fromEntries(eligibleRiders.map(candidate => [
+      candidate.rider.id,
+      candidate.can_accept_now ? new Date(now + 2 * 60 * 1000).toISOString() : null
+    ])),
     businessOrigin,
     createdAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + 2 * 60 * 1000).toISOString()
+    expiresAt: eligibleRiders.some(candidate => !candidate.can_accept_now)
+      ? null
+      : new Date(now + 2 * 60 * 1000).toISOString()
   };
   store.deliveryOffers.push(offer);
   for (const stop of routeStops) {
@@ -4118,11 +4350,12 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
         && (offer.status === 'ACCEPTED'
           && ['RIDER_ACCEPTED', 'HEADING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'HEADING_TO_DESTINATION']
             .includes(store.stops.find(stop => stop.id === offer.stopId)?.dispatchStatus)
-          || (offer.status === 'OPEN' && new Date(offer.expiresAt).getTime() > now));
+          || (offer.status === 'OPEN'
+            && (offer.expiresAt == null || new Date(offer.expiresAt).getTime() > now)));
     }
     return request.user.role === 'DRIVER'
       && offer.status === 'OPEN'
-      && new Date(offer.expiresAt).getTime() > now
+      && isRiderOfferUnexpired(offer, request.user.id, now)
       && offer.riderIds.includes(request.user.id)
       && !offer.rejectedByIds.includes(request.user.id)
       && request.user.isAvailable === true
@@ -4131,6 +4364,24 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
       && Number.isFinite(new Date(request.user.locationUpdatedAt || '').getTime())
       && now - new Date(request.user.locationUpdatedAt).getTime() < 90_000;
   });
+
+  const relationalCanAcceptByOffer = new Map();
+  if (request.dispatchSchemaReady && request.user.role === 'DRIVER') {
+    try {
+      for (const offer of visibleOffers) {
+        const deliveryIds = Array.isArray(offer.stopIds) ? offer.stopIds : [offer.stopId];
+        const eligible = await filterRelationalCandidatesByCapacity(
+          databaseRequestClient,
+          [{ rider_id: request.user.id }],
+          deliveryIds
+        );
+        relationalCanAcceptByOffer.set(offer.id, eligible.length === 1);
+      }
+    } catch (error) {
+      console.error('Could not refresh queued offer capacity:', error);
+      return response.status(503).json({ error: 'Delivery offer capacity is temporarily unavailable.' });
+    }
+  }
 
   const offers = visibleOffers.flatMap(offer => {
     const groupedStopRecords = (Array.isArray(offer.stopIds) ? offer.stopIds : [offer.stopId])
@@ -4178,10 +4429,19 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
     return [{
       id: offer.id,
       status: offer.status,
+      canAccept: request.user.role !== 'DRIVER'
+        || (relationalCanAcceptByOffer.has(offer.id)
+          ? relationalCanAcceptByOffer.get(offer.id)
+          : riderCanAcceptStoreDeliveries(request.user, groupedStopRecords)),
       batch: stopSummaries.length > 1,
       batchStops: stopSummaries,
       createdAt: offer.createdAt,
-      expiresAt: offer.expiresAt,
+      expiresAt: request.user.role === 'DRIVER'
+        ? (offer.expiresAtByRider
+          && Object.hasOwn(offer.expiresAtByRider, request.user.id)
+          ? offer.expiresAtByRider[request.user.id]
+          : offer.expiresAt)
+        : offer.expiresAt,
       stop: stopSummaries[0],
       businessName: store.users.find(user => user.id === offer.ownerAdminId)?.orgName || 'Business',
       pickupDistanceKm: driverLocation && validCoordinates(driverLocation.lat, driverLocation.lng)
@@ -4222,7 +4482,7 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
          AND delivery.business_id = item.business_id
         WHERE (
           ($1 = 'DRIVER' AND batch.rider_id = $2 AND batch.status = 'PENDING'
-            AND batch.expires_at > NOW())
+            AND (batch.expires_at IS NULL OR batch.expires_at > NOW()))
           OR ($1 = 'ADMIN' AND item.business_id = $2 AND batch.status = 'ACCEPTED')
         )
           AND (
@@ -4266,6 +4526,7 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
         if (!stopRecord) continue;
         const stop = {
           id: stopRecord.id,
+          ownerAdminId: row.business_id,
           name: stopRecord.name,
           address: row.destination_address,
           lat: Number(row.destination_lat),
@@ -4314,6 +4575,20 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
         if (!group.stop) group.stop = stop;
       }
       if (request.user.role === 'DRIVER') {
+        for (const group of groups.values()) {
+          if (group.status !== 'OPEN') {
+            group.canAccept = true;
+            continue;
+          }
+          const eligible = await filterRelationalCandidatesByCapacity(
+            databaseRequestClient,
+            [{ rider_id: request.user.id }],
+            group.batchStops.map(stop => stop.id)
+          );
+          group.canAccept = eligible.length === 1;
+        }
+      }
+      if (request.user.role === 'DRIVER') {
         offers.push(...groups.values());
       } else {
         for (const group of groups.values()) {
@@ -4332,7 +4607,22 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
 });
 
 app.get('/api/dispatch/notifications', requireUser, rateLimit({ windowMs: 60_000, limit: 60 }), async (request, response) => {
-  if (!request.dispatchSchemaReady) return response.json({ notifications: [] });
+  if (!request.dispatchSchemaReady) {
+    const notifications = store.dispatchNotifications
+      .filter(notification => notification.recipientId === request.user.id)
+      .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt))
+      .slice(0, 100)
+      .map(notification => ({
+        notification_id: notification.id,
+        delivery_id: notification.deliveryId,
+        notification_type: notification.notificationType,
+        payload: notification.payload,
+        created_at: notification.createdAt,
+        read_at: notification.readAt
+      }));
+    response.setHeader('Cache-Control', 'private, no-store');
+    return response.json({ notifications });
+  }
   try {
     const { rows } = await databaseRequestClient.query(`
       SELECT notification_id, delivery_id, notification_type, payload, created_at, read_at
@@ -4350,7 +4640,18 @@ app.get('/api/dispatch/notifications', requireUser, rateLimit({ windowMs: 60_000
 });
 
 app.patch('/api/dispatch/notifications/:id/read', requireUser, async (request, response) => {
-  if (!request.dispatchSchemaReady) return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+  if (!request.dispatchSchemaReady) {
+    if (usesDatabase && !databaseRequestClient) {
+      return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+    }
+    const notification = store.dispatchNotifications.find(item =>
+      item.id === request.params.id && item.recipientId === request.user.id
+    );
+    if (!notification) return response.status(404).json({ error: 'Notification not found.' });
+    notification.readAt ||= new Date().toISOString();
+    writeStore();
+    return response.json({ ok: true });
+  }
   try {
     const { rowCount } = await databaseRequestClient.query(`
       UPDATE dispatch_notifications SET read_at = COALESCE(read_at, NOW())
@@ -4365,7 +4666,18 @@ app.patch('/api/dispatch/notifications/:id/read', requireUser, async (request, r
 });
 
 app.delete('/api/dispatch/notifications', requireUser, async (request, response) => {
-  if (!request.dispatchSchemaReady) return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+  if (!request.dispatchSchemaReady) {
+    if (usesDatabase && !databaseRequestClient) {
+      return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+    }
+    const before = store.dispatchNotifications.length;
+    store.dispatchNotifications = store.dispatchNotifications.filter(item =>
+      item.recipientId !== request.user.id
+    );
+    writeStore();
+    response.setHeader('Cache-Control', 'private, no-store');
+    return response.json({ ok: true, deletedCount: before - store.dispatchNotifications.length });
+  }
   try {
     const { rowCount } = await databaseRequestClient.query(
       'DELETE FROM dispatch_notifications WHERE recipient_id = $1',
@@ -4380,7 +4692,21 @@ app.delete('/api/dispatch/notifications', requireUser, async (request, response)
 });
 
 app.delete('/api/dispatch/notifications/:id', requireUser, async (request, response) => {
-  if (!request.dispatchSchemaReady) return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+  if (!request.dispatchSchemaReady) {
+    if (usesDatabase && !databaseRequestClient) {
+      return response.status(503).json({ error: 'Dispatch notifications are unavailable.' });
+    }
+    const before = store.dispatchNotifications.length;
+    store.dispatchNotifications = store.dispatchNotifications.filter(item =>
+      item.id !== request.params.id || item.recipientId !== request.user.id
+    );
+    if (before === store.dispatchNotifications.length) {
+      return response.status(404).json({ error: 'Notification not found.' });
+    }
+    writeStore();
+    response.setHeader('Cache-Control', 'private, no-store');
+    return response.json({ ok: true });
+  }
   try {
     const { rowCount } = await databaseRequestClient.query(`
       DELETE FROM dispatch_notifications
@@ -4858,6 +5184,20 @@ async function getTwilioIceServers() {
   }));
 }
 
+async function getDispatchIceServers() {
+  const xirsysConfigured = Boolean(
+    process.env.XIRSYS_IDENT || process.env.XIRSYS_SECRET || process.env.XIRSYS_CHANNEL
+  );
+  if (xirsysConfigured) {
+    return getXirsysIceServers({
+      ident: process.env.XIRSYS_IDENT,
+      secret: process.env.XIRSYS_SECRET,
+      channel: process.env.XIRSYS_CHANNEL
+    });
+  }
+  return getTwilioIceServers();
+}
+
 function driverIdFromConversationId(conversationId) {
   const match = typeof conversationId === 'string'
     ? conversationId.match(/^driver:([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i)
@@ -5078,7 +5418,7 @@ app.post('/api/dispatch/calls', requireUser, rateLimit({ limit: 20 }), async (re
   try {
     const context = await resolveCallContext(request);
     if (!context) return response.status(403).json({ error: 'No authorized call conversation is available.' });
-    const iceServers = await getTwilioIceServers();
+    const iceServers = await getDispatchIceServers();
     const callId = crypto.randomUUID();
     await databaseRequestClient.query('SAVEPOINT dispatch_call_start');
     callSavepoint = true;
@@ -5164,7 +5504,7 @@ app.post('/api/dispatch/calls/:id/:action', requireUser, rateLimit({ limit: 60 }
   let actionSavepoint = false;
   try {
     let iceServers;
-    if (action === 'accept') iceServers = await getTwilioIceServers();
+    if (action === 'accept') iceServers = await getDispatchIceServers();
     await databaseRequestClient.query('SAVEPOINT dispatch_call_action');
     actionSavepoint = true;
     const { rows } = await databaseRequestClient.query(`
@@ -5256,7 +5596,8 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
     return response.status(404).json({ error: 'This delivery offer is no longer available to you.' });
   }
   const now = Date.now();
-  if (offer.status !== 'OPEN' || new Date(offer.expiresAt).getTime() <= now
+  if (offer.status !== 'OPEN'
+    || !isRiderOfferUnexpired(offer, request.user.id, now)
     || offer.rejectedByIds.includes(request.user.id)) {
     return response.status(409).json({ error: 'This delivery offer has expired or is no longer available.' });
   }
@@ -5278,7 +5619,7 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
     const withinOfferRadius = rider && searchPoints.some(point =>
       validCoordinates(point.lat, point.lng)
       && distanceInKilometers({ lat: rider.lat, lng: rider.lng }, point)
-        <= Math.min(5, Number(offer.searchRadiusKm) || 5)
+        <= Math.min(7, Number(offer.searchRadiusKm) || 5)
     );
     if (!rider || !stop || routeStops.some(routeStop => !routeStop || routeStop.assignedDriverId)
       || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
@@ -5300,6 +5641,21 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
       : 'RIDER_ACCEPTED';
     const acceptedAt = new Date().toISOString();
     const routeStopIds = new Set(offer.stopIds);
+    if (!request.dispatchSchemaReady) {
+      const competingRiderIds = store.deliveryOffers
+        .filter(otherOffer => otherOffer.status === 'OPEN'
+          && (routeStopIds.has(otherOffer.stopId)
+            || otherOffer.stopIds?.some(id => routeStopIds.has(id))))
+        .flatMap(otherOffer => otherOffer.riderIds.filter(riderId =>
+          !otherOffer.rejectedByIds.includes(riderId)
+        ));
+      notifyStoreRidersOfferTaken(
+        competingRiderIds,
+        offer.stopId,
+        rider.id,
+        store.users.find(user => user.id === offer.ownerAdminId)?.orgName || 'Business'
+      );
+    }
     store.stops = store.stops.map(routeStop => routeStopIds.has(routeStop.id)
       ? {
         ...routeStop,
@@ -5377,7 +5733,7 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
     ...(offer.businessOrigin ? [offer.businessOrigin] : [])
   ];
   const offerRadiusKm = Number.isFinite(offer.searchRadiusKm)
-    ? Math.min(5, offer.searchRadiusKm)
+    ? Math.min(7, offer.searchRadiusKm)
     : 5;
   const isWithinOfferRadius = rider && searchPoints.some(point =>
     distanceInKilometers({ lat: rider.lat, lng: rider.lng }, point) <= offerRadiusKm
@@ -5411,6 +5767,20 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
     const acceptedDispatchStatus = rider.routeStatus === 'IN_PROGRESS'
       ? 'HEADING_TO_PICKUP'
       : 'RIDER_ACCEPTED';
+    if (!request.dispatchSchemaReady) {
+      const competingRiderIds = store.deliveryOffers
+        .filter(otherOffer => otherOffer.status === 'OPEN'
+          && otherOffer.stopId === stop.id)
+        .flatMap(otherOffer => otherOffer.riderIds.filter(riderId =>
+          !otherOffer.rejectedByIds.includes(riderId)
+        ));
+      notifyStoreRidersOfferTaken(
+        competingRiderIds,
+        stop.id,
+        rider.id,
+        store.users.find(user => user.id === offer.ownerAdminId)?.orgName || 'Business'
+      );
+    }
     if (request.dispatchSchemaReady && acceptedDispatchStatus !== 'RIDER_ACCEPTED') {
       await databaseRequestClient.query(`
         UPDATE dispatch_deliveries
@@ -5503,7 +5873,7 @@ app.post('/api/delivery-offers/:id/reject', requireUser, async (request, respons
         UPDATE delivery_batch_offers
         SET status = 'REJECTED'
         WHERE batch_offer_id::text = $1 AND rider_id = $2
-          AND status = 'PENDING' AND expires_at > NOW()
+          AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > NOW())
         RETURNING batch_offer_id
       `, [request.params.id, request.user.id]);
       if (rows.length) return response.json({ ok: true });
@@ -5515,7 +5885,8 @@ app.post('/api/delivery-offers/:id/reject', requireUser, async (request, respons
   const offer = store.deliveryOffers.find(item =>
     item.id === request.params.id && item.riderIds.includes(request.user.id)
   );
-  if (!offer || offer.status !== 'OPEN' || new Date(offer.expiresAt).getTime() <= Date.now()) {
+  if (!offer || offer.status !== 'OPEN'
+    || !isRiderOfferUnexpired(offer, request.user.id)) {
     return response.status(409).json({ error: 'This delivery offer is no longer available.' });
   }
   if (request.dispatchSchemaReady) {
@@ -5524,7 +5895,7 @@ app.post('/api/delivery-offers/:id/reject', requireUser, async (request, respons
         UPDATE dispatch_offers
         SET status = 'REJECTED', responded_at = NOW()
         WHERE batch_id = $1::uuid AND rider_id = $2
-          AND status = 'PENDING' AND expires_at > NOW()
+          AND status = 'PENDING' AND (expires_at IS NULL OR expires_at > NOW())
       `, [request.params.id, request.user.id]);
       if (rowCount !== 1) {
         return response.status(409).json({ error: 'This delivery offer is no longer available.' });
@@ -5971,9 +6342,6 @@ app.patch('/api/users/me/dispatch-profile', requireUser, async (request, respons
     || typeof acceptsCrossBusinessBatches !== 'boolean') {
     return response.status(400).json({ error: 'Enter valid package capacity values and explicit cross-business consent.' });
   }
-  if (!request.dispatchSchemaReady) {
-    return response.status(503).json({ error: 'Structured dispatch profiles are not available until the dispatch migrations are applied.' });
-  }
   const rider = store.users.find(user => user.id === request.user.id && user.role === 'DRIVER');
   if (!rider) return response.status(404).json({ error: 'Rider account not found.' });
   Object.assign(rider, {
@@ -5982,6 +6350,10 @@ app.patch('/api/users/me/dispatch-profile', requireUser, async (request, respons
     maxPackageSize,
     acceptsCrossBusinessBatches
   });
+  if (!request.dispatchSchemaReady) {
+    writeStore();
+    return response.json({ user: publicUserForViewer(rider, request.user) });
+  }
   try {
     await databaseRequestClient.query(`
       INSERT INTO rider_dispatch_profiles (
@@ -6013,8 +6385,12 @@ app.patch('/api/users/me/dispatch-profile', requireUser, async (request, respons
 });
 
 app.get('/api/dispatch/business-preferences', requireUser, requireAdmin, async (request, response) => {
+  const business = store.users.find(user =>
+    user.id === request.user.id && user.role === 'ADMIN'
+  );
+  if (!business) return response.status(404).json({ error: 'Business account not found.' });
   if (!request.dispatchSchemaReady) {
-    return response.status(503).json({ error: 'Structured dispatch preferences are unavailable until migrations are applied.' });
+    return response.json({ allowsCrossBusinessBatch: business.allowsCrossBusinessBatch === true });
   }
   try {
     const { rows } = await databaseRequestClient.query(`
@@ -6033,21 +6409,26 @@ app.patch('/api/dispatch/business-preferences', requireUser, requireAdmin, async
   if (typeof request.body.allowsCrossBusinessBatch !== 'boolean') {
     return response.status(400).json({ error: 'Cross-business batching consent must be explicitly enabled or disabled.' });
   }
-  if (!request.dispatchSchemaReady) {
-    return response.status(503).json({ error: 'Structured dispatch preferences are unavailable until migrations are applied.' });
+  const business = store.users.find(user =>
+    user.id === request.user.id && user.role === 'ADMIN'
+  );
+  if (!business) return response.status(404).json({ error: 'Business account not found.' });
+  if (request.dispatchSchemaReady) {
+    try {
+      await databaseRequestClient.query(`
+        INSERT INTO dispatch_business_batch_preferences (business_id, allows_cross_business_batch)
+        VALUES ($1, $2)
+        ON CONFLICT (business_id)
+        DO UPDATE SET allows_cross_business_batch = EXCLUDED.allows_cross_business_batch,
+          updated_at = NOW()
+      `, [request.user.id, request.body.allowsCrossBusinessBatch]);
+    } catch (error) {
+      console.error('Could not update business dispatch preferences:', error);
+      return response.status(503).json({ error: 'Business dispatch preferences could not be saved.' });
+    }
   }
-  try {
-    await databaseRequestClient.query(`
-      INSERT INTO dispatch_business_batch_preferences (business_id, allows_cross_business_batch)
-      VALUES ($1, $2)
-      ON CONFLICT (business_id)
-      DO UPDATE SET allows_cross_business_batch = EXCLUDED.allows_cross_business_batch,
-        updated_at = NOW()
-    `, [request.user.id, request.body.allowsCrossBusinessBatch]);
-  } catch (error) {
-    console.error('Could not update business dispatch preferences:', error);
-    return response.status(503).json({ error: 'Business dispatch preferences could not be saved.' });
-  }
+  business.allowsCrossBusinessBatch = request.body.allowsCrossBusinessBatch;
+  writeStore();
   return response.json({ allowsCrossBusinessBatch: request.body.allowsCrossBusinessBatch });
 });
 
@@ -6340,9 +6721,23 @@ app.post(
         return response.status(503).json({ error: 'The delivery code could not be generated right now.' });
       }
 
+      try {
+        await sendTermiiSms({
+          ...termiiConfiguration(),
+          phone,
+          message: `DropLag delivery verification code: ${code}. Share it only with your rider when they arrive.`
+        });
+        await markDeliveryCodeSent(client, stop.id, codeHash);
+      } catch (error) {
+        console.error(`Could not send the delivery verification SMS for ${stop.id}:`, error.message);
+        return response.status(503).json({
+          error: 'The delivery code was saved, but its SMS could not be sent. Please try again.'
+        });
+      }
+
       stop.deliveryVerificationCodeLength = 4;
       writeStore();
-      return response.status(201).json({ issued: true, code });
+      return response.status(201).json({ issued: true, code, smsSent: true });
     } catch (error) {
       console.error('Could not issue delivery verification code:', error);
       return response.status(503).json({ error: 'The delivery code could not be issued right now.' });

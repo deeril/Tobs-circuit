@@ -8,6 +8,7 @@ import {
   getDeliveryCodeIssueState,
   hashDeliveryCode,
   hashRecipientPhone,
+  markDeliveryCodeSent,
   normalizeRecipientPhone,
   persistDeliveryCode,
   verifyDeliveryCode
@@ -110,25 +111,31 @@ describe('delivery verification helpers', () => {
     const queries = [];
     const client = {
       async query(sql) {
-        queries.push(sql.replace(/\s+/g, ' ').trim());
+        const normalized = sql.replace(/\s+/g, ' ').trim();
+        queries.push(normalized);
+        return normalized.startsWith('UPDATE delivery_verification_codes')
+          ? { rowCount: 1 }
+          : { rowCount: 0 };
       }
     };
 
+    const codeHash = 'a'.repeat(64);
     await persistDeliveryCode({
       client,
       deliveryId: 'delivery-1',
-      codeHash: 'a'.repeat(64),
+      codeHash,
       phoneHash: 'b'.repeat(64),
       sendCount: 1,
       codeCiphertext: 'ciphertext',
       codeIv: 'iv',
       codeAuthTag: 'tag'
     });
+    await markDeliveryCodeSent(client, 'delivery-1', codeHash);
 
     assert.equal(queries[0], 'SAVEPOINT delivery_code_issue');
     assert.match(queries[1], /^INSERT INTO delivery_verification_codes/);
-    assert.match(queries[2], /^UPDATE delivery_verification_codes SET sent_at = NOW\(\), last_sent_at = NOW\(\)/);
-    assert.equal(queries[3], 'RELEASE SAVEPOINT delivery_code_issue');
+    assert.equal(queries[2], 'RELEASE SAVEPOINT delivery_code_issue');
+    assert.match(queries[3], /^UPDATE delivery_verification_codes SET sent_at = NOW\(\), last_sent_at = NOW\(\)/);
     assert.equal(queries.some(query => query.includes('Twilio') || query.includes('Messages.json')), false);
   });
 });

@@ -104,6 +104,22 @@ test('multiple active rider assignments migration removes the rider-wide unique 
   assert.match(body, /CREATE INDEX IF NOT EXISTS delivery_active_assignments_rider_idx/);
 });
 
+test('queued rider offers support seven-kilometre search and indefinite expiry', async () => {
+  const migration = migrations.find(item => item.id === '20261220_01');
+  assert.deepEqual(migration, {
+    id: '20261220_01',
+    file: '20261220_01_queue_full_rider_offers_and_expand_radius.sql',
+    tables: [],
+    columns: [],
+    verifySchema: false
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  const body = extractMigrationBody(sql, migration.id);
+  assert.match(body, /dispatch_offers[\s\S]*ALTER COLUMN expires_at DROP NOT NULL/);
+  assert.match(body, /delivery_batch_offers[\s\S]*ALTER COLUMN expires_at DROP NOT NULL/);
+  assert.match(body, /CHECK \(search_radius_km IN \(3, 5, 7, 10\)\)/);
+});
+
 test('multi-stop waypoint migration allows a route address with no package assigned directly to it', async () => {
   const migration = migrations.find(item => item.id === '20261127_02');
   const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
@@ -130,7 +146,8 @@ test('dispatch migration files have supported transaction wrappers', async () =>
     '20261127_02_allow_zero_package_multi_stop_waypoints.sql',
     '20261127_03_delivery_verification_codes.sql',
     '20261127_04_delivery_verification_code_encryption.sql',
-    '20261206_01_allow_multiple_active_rider_assignments.sql'
+    '20261206_01_allow_multiple_active_rider_assignments.sql',
+    '20261220_01_queue_full_rider_offers_and_expand_radius.sql'
   ]) {
     const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
     assert.ok(extractMigrationBody(sql, file).length > 0);

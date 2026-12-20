@@ -4,7 +4,8 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
          location.recorded_at AS location_updated_at,
          driver.name, driver.vehicle, driver.zone,
          search_distance.distance_km,
-         active_route.active_delivery_count
+         active_route.active_delivery_count,
+         pending_offers.pending_offer_count
   FROM rider_dispatch_profiles AS profile
   JOIN rider_current_locations AS location
     ON location.rider_id = profile.rider_id
@@ -34,6 +35,22 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
         'DELIVERY_FAILED', 'CANCELLED')
   ) AS active_route ON TRUE
   CROSS JOIN LATERAL (
+    SELECT COUNT(*)::integer AS pending_offer_count
+    FROM (
+      SELECT DISTINCT 'single:' || batch_id::text AS offer_key
+      FROM dispatch_offers
+      WHERE rider_id = profile.rider_id
+        AND status = 'PENDING'
+        AND (expires_at IS NULL OR expires_at > NOW())
+      UNION
+      SELECT DISTINCT 'group:' || batch_offer_id::text AS offer_key
+      FROM delivery_batch_offers
+      WHERE rider_id = profile.rider_id
+        AND status = 'PENDING'
+        AND (expires_at IS NULL OR expires_at > NOW())
+    ) AS pending
+  ) AS pending_offers
+  CROSS JOIN LATERAL (
     SELECT MIN(6371 * 2 * ASIN(SQRT(
       POWER(SIN(RADIANS(location.latitude - center.latitude) / 2), 2)
       + COS(RADIANS(center.latitude)) * COS(RADIANS(location.latitude))
@@ -46,7 +63,6 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
     WHERE center.enabled = TRUE
   ) AS search_distance
   WHERE profile.is_active = TRUE AND profile.is_available = TRUE
-    AND active_route.active_delivery_count < 5
     AND ($5::boolean = TRUE OR $6::boolean = TRUE)
     AND (
       NOT EXISTS (
@@ -85,6 +101,6 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
         )
       )
     )
-    AND search_distance.distance_km <= 5
+    AND search_distance.distance_km <= $8
   ORDER BY search_distance.distance_km, profile.rider_id
 `;

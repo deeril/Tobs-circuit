@@ -75,14 +75,14 @@ describe('dispatch PostgreSQL integration', () => {
         business_id TEXT NOT NULL,
         rider_id TEXT NOT NULL,
         status TEXT NOT NULL,
-        expires_at TIMESTAMPTZ NOT NULL,
+        expires_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE TABLE delivery_batch_offers (
         batch_offer_id UUID PRIMARY KEY,
         rider_id TEXT NOT NULL,
         status TEXT NOT NULL,
-        expires_at TIMESTAMPTZ NOT NULL,
+        expires_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE TABLE delivery_batch_offer_items (
@@ -159,7 +159,7 @@ describe('dispatch PostgreSQL integration', () => {
     await pool.query('UPDATE tobs_app_state SET state = $1::jsonb WHERE id = 1', [JSON.stringify({ stops: [] })]);
   });
 
-  it('supports up to five active assignments across grouped and separate offers', { skip: !enabled }, async () => {
+  it('supports multiple active assignments across grouped and separate offers', { skip: !enabled }, async () => {
     const businessId = randomUUID();
     const riderId = randomUUID();
     const batchOfferId = randomUUID();
@@ -302,7 +302,8 @@ describe('dispatch PostgreSQL integration', () => {
         AND membership.active = TRUE
       WHERE offer.batch_id = $2 AND offer.delivery_id = $3
         AND offer.business_id = $4 AND offer.rider_id = $5
-        AND offer.status = 'PENDING' AND offer.expires_at > NOW()
+        AND offer.status = 'PENDING'
+        AND (offer.expires_at IS NULL OR offer.expires_at > NOW())
         AND delivery.status NOT IN ('DELIVERED', 'FAILED', 'CANCELLED')
       ON CONFLICT DO NOTHING
       RETURNING assignment_id
@@ -331,6 +332,22 @@ describe('dispatch PostgreSQL integration', () => {
     } finally {
       clients.forEach(client => client.release());
     }
+  });
+
+  it('allows a queued non-expiring offer to be accepted when capacity is available', { skip: !enabled }, async () => {
+    const delivery = await createOfferBatch({ riderIds: [randomUUID()] });
+    await pool.query(
+      'UPDATE dispatch_offers SET expires_at = NULL WHERE batch_id = $1',
+      [delivery.batchId]
+    );
+    const result = await attemptAcceptance(
+      pool,
+      delivery.deliveryId,
+      delivery.batchId,
+      delivery.businessId,
+      delivery.riderIds[0]
+    );
+    assert.equal(result.rowCount, 1);
   });
 
   it('allows a rider only one active delivery across businesses', { skip: !enabled }, async () => {
@@ -590,14 +607,14 @@ describe('dispatch PostgreSQL integration', () => {
     `, [randomUUID(), assignedDeliveryId, riderIds.assigned, businessId]);
 
     const { rows } = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, businessId
+      6.8, 3.8, 6.5244, 3.3792, true, true, businessId, 7
     ]);
     assert.deepEqual(new Set(rows.map(row => row.rider_id)), new Set([riderIds.public, riderIds.assigned]));
     assert.equal(rows[0].name, 'Unlinked public rider');
     assert.equal(rows[0].zone, 'Ikeja');
     assert.equal(rows.find(row => row.rider_id === riderIds.assigned).active_delivery_count, 1);
     const withoutCrossBusinessConsent = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId
+      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId, 7
     ]);
     assert.deepEqual(withoutCrossBusinessConsent.rows.map(row => row.rider_id), [riderIds.public]);
     await pool.query(`
@@ -612,7 +629,7 @@ describe('dispatch PostgreSQL integration', () => {
       SET allows_cross_business_batch = EXCLUDED.allows_cross_business_batch
     `, [businessId, otherBusinessId]);
     const withCrossBusinessConsent = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId
+      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId, 7
     ]);
     assert.deepEqual(
       new Set(withCrossBusinessConsent.rows.map(row => row.rider_id)),
@@ -624,13 +641,25 @@ describe('dispatch PostgreSQL integration', () => {
       WHERE business_id = $1
     `, [businessId]);
     const withBusinessConsentDisabled = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId
+      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId, 7
     ]);
     assert.deepEqual(withBusinessConsentDisabled.rows.map(row => row.rider_id), [riderIds.public]);
     const outsideBothSearchPoints = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.9, 3.9, true, true, businessId
+      6.8, 3.8, 6.9, 3.9, true, true, businessId, 7
     ]);
     assert.deepEqual(outsideBothSearchPoints.rows, []);
+    await pool.query(
+      'UPDATE rider_current_locations SET latitude = 6.5244, longitude = 3.4392 WHERE rider_id = $1',
+      [riderIds.public]
+    );
+    const outsideFiveKilometres = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
+      0, 0, 6.5244, 3.3792, false, true, businessId, 5
+    ]);
+    const insideSevenKilometres = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
+      0, 0, 6.5244, 3.3792, false, true, businessId, 7
+    ]);
+    assert.equal(outsideFiveKilometres.rows.some(row => row.rider_id === riderIds.public), false);
+    assert.equal(insideSevenKilometres.rows.some(row => row.rider_id === riderIds.public), true);
     await pool.query(
       'UPDATE rider_dispatch_profiles SET is_available = FALSE WHERE rider_id = ANY($1::text[])',
       [Object.values(riderIds)]

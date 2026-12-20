@@ -3,9 +3,22 @@ import test from 'node:test';
 import {
   countCompletedTripsToday,
   getGeolocationFailure,
+  getNextActiveRide,
   getRecordedRiderEarnings,
   getRiderEarningsSummary
 } from '../src/rider-dashboard-utils.js';
+
+test('selects the next unfinished assigned ride in saved route order', () => {
+  const stops = [
+    { id: 'later', dispatchStatus: 'RIDER_ACCEPTED', routeSequence: 3 },
+    { id: 'completed', dispatchStatus: 'DELIVERED', routeSequence: 1 },
+    { id: 'next', dispatchStatus: 'HEADING_TO_PICKUP', routeSequence: 2 },
+    { id: 'cancelled', dispatchStatus: 'CANCELLED', routeSequence: 4 }
+  ];
+
+  assert.equal(getNextActiveRide(stops, 'completed')?.id, 'next');
+  assert.equal(getNextActiveRide([{ id: 'done', status: 'COMPLETED' }], 'done'), null);
+});
 
 test('summarizes only recorded earnings from completed deliveries', () => {
   const now = new Date(2026, 11, 2, 19, 0);

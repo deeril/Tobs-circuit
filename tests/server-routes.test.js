@@ -100,7 +100,7 @@ describe('server route registration', () => {
       dataNoticeAccepted: true,
       termsAccepted: true,
       termsVersion: 'tobs-driver-rider-terms-2026-11-16-v1',
-      dataNoticeVersion: 'tobs-driver-data-notice-2026-11-16-v1',
+      dataNoticeVersion: 'tobs-driver-data-notice-2026-12-20-v2',
       driverPhoto: png,
       nextOfKinPhoto: png
     };
@@ -131,7 +131,7 @@ describe('server route registration', () => {
       dataNoticeAccepted: true,
       termsAccepted: true,
       termsVersion: 'tobs-driver-rider-terms-2026-11-16-v1',
-      dataNoticeVersion: 'tobs-driver-data-notice-2026-11-16-v1',
+      dataNoticeVersion: 'tobs-driver-data-notice-2026-12-20-v2',
       driverPhoto: png,
       nextOfKinPhoto: ''
     };

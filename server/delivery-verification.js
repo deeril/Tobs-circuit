@@ -132,11 +132,6 @@ export async function persistDeliveryCode(
         code_auth_tag = EXCLUDED.code_auth_tag
     `, [deliveryId, codeHash, phoneHash, sendCount, codeCiphertext, codeIv, codeAuthTag]);
 
-    await client.query(`
-      UPDATE delivery_verification_codes
-      SET sent_at = NOW(), last_sent_at = NOW()
-      WHERE delivery_id = $1 AND code_hash = $2
-    `, [deliveryId, codeHash]);
     await client.query('RELEASE SAVEPOINT delivery_code_issue');
   } catch (error) {
     try {
@@ -149,5 +144,16 @@ export async function persistDeliveryCode(
       );
     }
     throw error;
+  }
+}
+
+export async function markDeliveryCodeSent(client, deliveryId, codeHash) {
+  const { rowCount } = await client.query(`
+    UPDATE delivery_verification_codes
+    SET sent_at = NOW(), last_sent_at = NOW()
+    WHERE delivery_id = $1 AND code_hash = $2 AND sent_at IS NULL
+  `, [deliveryId, codeHash]);
+  if (rowCount !== 1) {
+    throw new Error('The delivery code could not be activated after SMS acceptance.');
   }
 }

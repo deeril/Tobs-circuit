@@ -14,6 +14,7 @@ import {
 } from './notification-sounds.js';
 import {
   countCompletedTripsToday,
+  getNextActiveRide,
   getRecordedRiderEarnings,
   getRiderEarningsSummary
 } from './rider-dashboard-utils.js';
@@ -77,6 +78,7 @@ function getOfferDistance(stop) {
 function riderNotificationTitle(type) {
   switch (type) {
     case 'OFFER_RECEIVED': return 'New delivery offer';
+    case 'OFFER_TAKEN': return 'Ride taken by another rider';
     case 'INCOMING_CALL': return 'Incoming voice call';
     case 'MISSED_CALL': return 'Missed voice call';
     case 'DELIVERY_MESSAGE': return 'New chat message';
@@ -110,6 +112,8 @@ function RiderDashboard({
   deliveryOfferError,
   routeStatus,
   respondingOfferId,
+  deliveryCompletion,
+  onDismissDeliveryCompletion,
   isPreviewSession,
   request,
   onLogout,
@@ -180,6 +184,9 @@ function RiderDashboard({
     (left.routeSequence ?? left.routeOrder ?? Number.MAX_SAFE_INTEGER)
       - (right.routeSequence ?? right.routeOrder ?? Number.MAX_SAFE_INTEGER)
   ), [routes]);
+  const nextCompletionRide = deliveryCompletion
+    ? getNextActiveRide(sortedRoutes, deliveryCompletion.stop?.id)
+    : null;
   const playSelectedNotificationSound = useCallback(() => {
     if (!notificationSoundsEnabled) return;
     unlockNotificationAudio(notificationAudioRef)
@@ -338,6 +345,21 @@ function RiderDashboard({
     setPage('TRACKING');
     setChatOpen(false);
     if (offer.stop) onSelectStop(offer.stop);
+  };
+
+  const continueAfterDelivery = () => {
+    if (nextCompletionRide) {
+      setSelectedOfferId('');
+      onSelectStop(nextCompletionRide);
+      onDismissDeliveryCompletion();
+      navigateRiderSection('HOME');
+      onOpenNavigation(nextCompletionRide);
+      return;
+    }
+
+    onDismissDeliveryCompletion();
+    navigateRiderSection('HOME');
+    if (!currentUser.isAvailable) void onToggleAvailability();
   };
 
   const openRiderNotification = async notification => {
@@ -572,7 +594,7 @@ function RiderDashboard({
             ].filter(Boolean).join(' · ');
 
             return (
-              <article key={offer.id} className="rider-offer-card rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+              <article key={offer.id} className="rider-offer-card rider-acceptance-card rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
                 <button
                   type="button"
                   className="rider-offer-route w-full text-left"
@@ -632,13 +654,22 @@ function RiderDashboard({
                   </button>
                   <button
                     type="button"
-                    disabled={respondingOfferId === offer.id}
+                    disabled={respondingOfferId === offer.id || offer.canAccept === false}
                     onClick={() => onRespondToOffer(offer, 'accept')}
                     className="rider-offer-accept relative overflow-hidden rounded-xl bg-violet-700 px-3 py-3 text-[11px] font-extrabold text-white disabled:opacity-50"
                   >
-                    {respondingOfferId === offer.id ? 'Accepting…' : `Accept${amount === null ? '' : ` · ${formatNgn(amount)}`}`}
+                    {respondingOfferId === offer.id
+                      ? 'Accepting…'
+                      : offer.canAccept === false
+                        ? 'Waiting for capacity'
+                        : `Accept${amount === null ? '' : ` · ${formatNgn(amount)}`}`}
                   </button>
                 </div>
+                {offer.canAccept === false && (
+                  <p className="mt-2 text-[10px] font-semibold text-amber-700">
+                    This offer stays pending until you have room for another delivery or another rider accepts it.
+                  </p>
+                )}
                 <p className="mt-2 flex items-center gap-1.5 text-[10px] text-slate-500">
                   <MessageSquare size={12} aria-hidden="true" />
                   Chat is available after you accept the ride.
@@ -822,7 +853,7 @@ function RiderDashboard({
         </section>
 
         {isPendingOffer ? (
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <section className="rider-acceptance-card rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <span className="rider-new-request-badge"><i aria-hidden="true" />Incoming request</span>
               <span className="text-[10px] font-bold text-slate-500">
@@ -872,12 +903,14 @@ function RiderDashboard({
               </button>
               <button
                 type="button"
-                disabled={respondingOfferId === selectedOffer.id}
+                disabled={respondingOfferId === selectedOffer.id || selectedOffer.canAccept === false}
                 onClick={() => onRespondToOffer(selectedOffer, 'accept')}
                 className="rider-offer-accept relative flex items-center justify-center gap-1.5 overflow-hidden rounded-xl bg-violet-700 px-3 py-3 text-[11px] font-extrabold text-white disabled:opacity-50"
               >
                 {respondingOfferId === selectedOffer.id
                   ? 'Accepting…'
+                  : selectedOffer.canAccept === false
+                    ? 'Waiting for capacity'
                   : (
                     <>
                       <CheckCircle2 size={14} aria-hidden="true" />
@@ -886,6 +919,11 @@ function RiderDashboard({
                   )}
               </button>
             </div>
+            {selectedOffer.canAccept === false && (
+              <p className="mt-2 text-[10px] font-semibold text-amber-700">
+                This offer stays pending until you have room for another delivery or another rider accepts it.
+              </p>
+            )}
           </section>
         ) : trackingStop ? (
           <>
@@ -1362,6 +1400,31 @@ function RiderDashboard({
           </header>
 
           <div className="rider-screen-content">
+      {offers.length > 0 && page === 'TRACKING' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-black text-amber-950">
+              {offers.length} new delivery offer{offers.length === 1 ? '' : 's'}
+            </p>
+            <p className="text-[10px] text-amber-800">
+              {activeRoutes.length > 0
+                ? 'Review new offers while your current deliveries stay on route.'
+                : 'Review the route before accepting.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigateRiderSection('RIDES')}
+            className="shrink-0 rounded-xl bg-violet-700 px-3 py-2 text-[10px] font-extrabold text-white"
+          >
+            Review offers
+          </button>
+        </div>
+      )}
       {page === 'PROFILE'
         ? renderProfile()
         : page === 'EARNINGS'
@@ -1543,7 +1606,10 @@ function RiderDashboard({
                   {routeStatus === 'ACCEPTED' && (
                     <button
                       type="button"
-                      onClick={() => onSetRouteStatus('IN_PROGRESS')}
+                      onClick={() => {
+                        onSetRouteStatus('IN_PROGRESS');
+                        if (activeRoutes[0]) onOpenNavigation(activeRoutes[0]);
+                      }}
                       className="mt-3 w-full rounded-xl bg-violet-700 px-4 py-3 text-xs font-extrabold text-white hover:bg-violet-800"
                     >
                       Start journey
@@ -1968,6 +2034,8 @@ function RiderDashboard({
                         ? 'A new delivery offer is ready for you to review.'
                         : notification.notification_type === 'INCOMING_CALL'
                           ? 'Tap to open the delivery and answer the call.'
+                          : notification.notification_type === 'OFFER_TAKEN'
+                            ? 'Another rider accepted this delivery, so it has been removed from your incoming offers.'
                           : notification.notification_type === 'DELIVERY_MESSAGE'
                             ? 'Tap to open your chat with dispatch.'
                             : notification.payload?.status
@@ -1999,6 +2067,78 @@ function RiderDashboard({
           </button>
         ))}
       </nav>
+      {deliveryCompletion && (
+        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-0 sm:p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rider-trip-complete-title"
+            className="flex h-full w-full max-w-[480px] flex-col overflow-y-auto bg-white px-5 pb-[max(24px,env(safe-area-inset-bottom))] pt-5 text-slate-950 sm:max-h-[90dvh] sm:rounded-3xl sm:p-7 sm:shadow-2xl"
+          >
+            <header className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  onDismissDeliveryCompletion();
+                  navigateRiderSection('HOME');
+                }}
+                aria-label="Back to rider dashboard"
+                className="grid h-10 w-10 place-items-center rounded-full text-slate-600 hover:bg-slate-100"
+              >
+                <ArrowLeft size={20} aria-hidden="true" />
+              </button>
+              <p className="text-sm font-bold text-slate-700">Complete</p>
+              <span className="h-10 w-10" aria-hidden="true" />
+            </header>
+
+            <div className="mx-auto mt-10 w-full max-w-sm text-center sm:mt-12">
+              <CheckCircle2 className="mx-auto h-12 w-12 text-violet-700" aria-hidden="true" />
+              <h1 id="rider-trip-complete-title" className="mt-4 text-2xl font-black text-slate-950 sm:text-3xl">
+                Trip complete
+              </h1>
+              <p className="mt-2 text-sm text-slate-500">
+                Great ride, {String(currentUser.name || 'Rider').trim().split(/\s+/)[0]}
+              </p>
+
+              <div className="mt-8 rounded-3xl bg-slate-100 px-5 py-7">
+                <p className="text-sm font-semibold text-slate-500">You earned this trip</p>
+                <p className="mt-3 text-3xl font-black text-violet-800">
+                  {getRecordedRiderEarnings(deliveryCompletion.stop) === null
+                    ? '—'
+                    : formatNgn(getRecordedRiderEarnings(deliveryCompletion.stop))}
+                </p>
+                <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                  {getRecordedRiderEarnings(deliveryCompletion.stop) === null
+                    ? 'Earnings are not recorded for this delivery.'
+                    : 'Recorded rider earnings for this delivery.'}
+                </p>
+              </div>
+
+              {nextCompletionRide && (
+                <div className="mt-5 rounded-2xl border border-slate-200 p-4 text-left">
+                  <p className="text-[10px] font-extrabold uppercase tracking-wide text-violet-700">Next ride</p>
+                  <p className="mt-1 text-sm font-bold text-slate-900">
+                    {nextCompletionRide.name || nextCompletionRide.address || 'Assigned delivery'}
+                  </p>
+                  {nextCompletionRide.address && nextCompletionRide.name && (
+                    <p className="mt-1 text-xs text-slate-500">{nextCompletionRide.address}</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-auto w-full pt-8">
+              <button
+                type="button"
+                onClick={continueAfterDelivery}
+                className="w-full rounded-xl bg-violet-700 px-4 py-4 text-sm font-extrabold text-white hover:bg-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700"
+              >
+                {nextCompletionRide ? 'Continue with next ride' : 'Go online again'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
           <div className="rider-home-indicator" aria-hidden="true" />
         </div>
       </div>

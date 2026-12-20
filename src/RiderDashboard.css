@@ -955,6 +955,15 @@
   transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
 }
 
+.rider-acceptance-card {
+  border-color: #d7d2e2;
+  box-shadow: 0 10px 28px rgb(49 44 81 / 8%);
+}
+
+.rider-acceptance-card button {
+  min-height: 46px;
+}
+
 .rider-offer-card:hover {
   transform: translateY(-1px);
   border-color: #c9c0d8;
@@ -1203,6 +1212,7 @@
 #root .app-shell.is-dark-mode .rider-map-card,
 #root .app-shell.is-dark-mode .rider-card,
 #root .app-shell.is-dark-mode .rider-offer-card,
+#root .app-shell.is-dark-mode .rider-acceptance-card,
 #root .app-shell.is-dark-mode .rider-rides-page > section,
 #root .app-shell.is-dark-mode .rider-tracking-page > section,
 #root .app-shell.is-dark-mode .rider-earnings-atm-card + article,
@@ -1210,6 +1220,10 @@
   border-color: #40394f !important;
   background-color: #211d2b !important;
   color: #f3effa !important;
+}
+
+#root .app-shell.is-dark-mode .rider-acceptance-card {
+  box-shadow: 0 10px 28px rgb(0 0 0 / 24%);
 }
 
 #root .app-shell.is-dark-mode .rider-earnings-atm-card {

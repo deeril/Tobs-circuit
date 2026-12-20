@@ -18,13 +18,16 @@ import driverTermsText from './driver-terms.md?raw';
 import { applyBusinessRiderLocation } from './dispatch-map-state.js';
 import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
+import { googleMapsDirectionsUrl } from './map-navigation.js';
 import { fetchWithRetry } from './api-fetch.js';
-import { getGeolocationFailure } from './rider-dashboard-utils.js';
+import { getGeolocationFailure, getRecordedRiderEarnings } from './rider-dashboard-utils.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 import {
   getSavedNotificationSound,
   playNotificationSound,
+  playRiderSearchSound,
   saveNotificationSound,
+  startRiderSearchSound,
   unlockNotificationAudio
 } from './notification-sounds.js';
 import {
@@ -42,8 +45,13 @@ import {
 } from 'lucide-react';
 
 const startDepot = { id: 'depot_1', name: 'Ikeja Central Depot', lat: 6.6018, lng: 3.3515 };
+const formatNaira = amount => new Intl.NumberFormat('en-NG', {
+  style: 'currency',
+  currency: 'NGN',
+  maximumFractionDigits: 0
+}).format(amount);
 const DRIVER_TERMS_VERSION = 'tobs-driver-rider-terms-2026-11-16-v1';
-const DRIVER_DATA_NOTICE_VERSION = 'tobs-driver-data-notice-2026-11-16-v1';
+const DRIVER_DATA_NOTICE_VERSION = 'tobs-driver-data-notice-2026-12-20-v2';
 const EMPTY_DRIVER_APPLICATION = {
   fullName: '',
   identityType: 'NIN',
@@ -71,7 +79,7 @@ const EMPTY_DRIVER_APPLICATION = {
   termsAccepted: false
 };
 
-const DRIVER_DATA_NOTICE_TEXT = 'We collect your identity and contact details, photographs, vehicle information, next-of-kin details, agreement acceptance records, bank account details, and—only when you enable it—live location. These details are used for onboarding, identity and safety checks, emergency contact, delivery matching, operations, and payouts. Private identity, family, photo, and payout details are encrypted and are not included in the business-facing driver profile. Businesses can see your limited dispatch profile and live location while you are sharing location and eligible for nearby offers within 5 km of a business origin or delivery pickup. Your profile and payout details are accessible to you and authorized platform personnel for operational and payout purposes. Location sharing can be stopped from your dashboard; doing so removes you from live nearby discovery.';
+const DRIVER_DATA_NOTICE_TEXT = 'We collect your identity and contact details, photographs, vehicle information, next-of-kin details, agreement acceptance records, bank account details, and—only when you enable it—live location. These details are used for onboarding, identity and safety checks, emergency contact, delivery matching, operations, and payouts. Private identity, family, photo, and payout details are encrypted and are not included in the business-facing driver profile. Businesses can see your limited dispatch profile and live location while you are sharing location and eligible for nearby offers within 7 km of a business origin or delivery pickup. Your profile and payout details are accessible to you and authorized platform personnel for operational and payout purposes. Location sharing can be stopped from your dashboard; doing so removes you from live nearby discovery.';
 
 function VehicleTypeIcon({ vehicleType, className, style }) {
   const accent = style?.color || '#2866df';
@@ -126,7 +134,9 @@ const DELIVERY_CANCELLATION_REASONS = [
   'Other'
 ];
 const MAX_DELIVERY_ADDRESSES = 5;
-const MAX_ACTIVE_RIDER_DELIVERIES = 5;
+const MAX_ACTIVE_RIDER_DELIVERIES = 10;
+const MAX_PENDING_RIDER_OFFERS = 2;
+const RIDER_SEARCH_RETRY_DELAY_MS = 60_000;
 
 const createDeliveryAddressDraft = () => ({
   id: `l_${crypto.randomUUID()}`,
@@ -246,6 +256,7 @@ function AddressAutocomplete({ value, onChange, onSelect, placeholder, inputClas
   const proximityLat = Number.isFinite(proximity?.lat) ? proximity.lat : null;
   const proximityLng = Number.isFinite(proximity?.lng) ? proximity.lng : null;
   const [suggestions, setSuggestions] = useState([]);
+  const [suggestionProvider, setSuggestionProvider] = useState('photon');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [isOpen, setIsOpen] = useState(false);
@@ -265,6 +276,7 @@ function AddressAutocomplete({ value, onChange, onSelect, placeholder, inputClas
         const sampleSuggestions = PREVIEW_ADDRESS_SUGGESTIONS.filter(feature =>
           `${feature.properties.name}, ${feature.properties.city}`.toLowerCase().includes(normalizedQuery)
         );
+        setSuggestionProvider('preview');
         setSuggestions(prioritizeStreetAddressFeatures(sampleSuggestions, query));
         setIsLoading(false);
         return;
@@ -283,6 +295,7 @@ function AddressAutocomplete({ value, onChange, onSelect, placeholder, inputClas
           method: 'GET',
           signal: controller.signal
         });
+        setSuggestionProvider(data.provider || 'photon');
         setSuggestions(prioritizeStreetAddressFeatures(data.features || [], query));
       } catch (lookupError) {
         if (!controller.signal.aborted) {
@@ -312,6 +325,7 @@ function AddressAutocomplete({ value, onChange, onSelect, placeholder, inputClas
         onChange={(event) => {
           onChange(event.target.value);
           setSuggestions([]);
+          setSuggestionProvider('photon');
           setIsLoading(false);
           setError('');
           setIsOpen(true);
@@ -381,6 +395,9 @@ function AddressAutocomplete({ value, onChange, onSelect, placeholder, inputClas
           {suggestions.length > 0 && (
             <p className="px-3 py-1 text-[9px] text-slate-500">
               Address data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="underline">OpenStreetMap contributors</a>
+              {suggestionProvider === 'geoapify' && (
+                <> · Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer" className="underline">Geoapify</a></>
+              )}
             </p>
           )}
         </div>
@@ -656,17 +673,6 @@ function openStreetMapSearchUrl(query) {
   return url.toString();
 }
 
-function openStreetMapDirectionsUrl(locations) {
-  const points = locations.map(parseMapCoordinates);
-  if (points.length >= 2 && points.every(Boolean)) {
-    const url = new URL('https://www.openstreetmap.org/directions');
-    url.searchParams.set('engine', 'fossgis_osrm_car');
-    url.searchParams.set('route', points.map(point => `${point.lat},${point.lng}`).join(';'));
-    return url.toString();
-  }
-  return openStreetMapSearchUrl(locations.at(-1));
-}
-
 function openStreetMapLocationUrl(location, zoom = 10) {
   const point = parseMapCoordinates(location);
   if (!point) return openStreetMapSearchUrl(location);
@@ -754,6 +760,40 @@ function RoutePlannerApp() {
   }, [currentUser?.id]);
   const notificationAudioRef = useRef(null);
   const knownAdminNotificationIdsRef = useRef(null);
+  const knownAcceptedDeliveryOfferIdsRef = useRef(null);
+  const riderSearchSoundRef = useRef({ generation: 0, stop: null });
+  const stopRiderSearchSound = useCallback(() => {
+    riderSearchSoundRef.current.generation += 1;
+    riderSearchSoundRef.current.stop?.();
+    riderSearchSoundRef.current.stop = null;
+  }, []);
+  const startRiderSearchSoundLoop = useCallback(() => {
+    stopRiderSearchSound();
+    const soundGeneration = riderSearchSoundRef.current.generation;
+    unlockNotificationAudio(notificationAudioRef)
+      .then(audioContext => {
+        if (soundGeneration !== riderSearchSoundRef.current.generation) return;
+        riderSearchSoundRef.current.stop = startRiderSearchSound(audioContext);
+        updateNotificationSetting('audioReady', true);
+        updateNotificationSetting('audioError', '');
+      })
+      .catch(error => {
+        console.warn('Could not start rider search sound:', error);
+        updateNotificationSetting('audioError', error.message);
+      });
+  }, [stopRiderSearchSound, updateNotificationSetting]);
+  const playRiderSearchCue = useCallback(soundType => {
+    unlockNotificationAudio(notificationAudioRef)
+      .then(audioContext => {
+        playRiderSearchSound(audioContext, soundType);
+        updateNotificationSetting('audioReady', true);
+        updateNotificationSetting('audioError', '');
+      })
+      .catch(error => {
+        console.warn(`Could not play rider search ${soundType} sound:`, error);
+        updateNotificationSetting('audioError', error.message);
+      });
+  }, [updateNotificationSetting]);
   const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem('droplag_theme') === 'dark');
   const [isAdminDarkMode, setIsAdminDarkMode] = useState(() =>
     localStorage.getItem('droplag_admin_theme') === 'dark'
@@ -881,7 +921,9 @@ const [authError, setAuthError] = useState('');
   useEffect(() => {
     if (!currentUser?.id) return;
     knownAdminNotificationIdsRef.current = null;
-  }, [currentUser?.id]);
+    knownAcceptedDeliveryOfferIdsRef.current = null;
+    stopRiderSearchSound();
+  }, [currentUser?.id, stopRiderSearchSound]);
 
   useEffect(() => {
     if (currentUser?.role !== 'ADMIN') return undefined;
@@ -1032,6 +1074,18 @@ const [authError, setAuthError] = useState('');
         setDeliveryOffers(offers);
         if (currentUser.role === 'ADMIN') {
           const acceptedOffers = offers.filter(offer => offer.status === 'ACCEPTED');
+          const knownAcceptedIds = knownAcceptedDeliveryOfferIdsRef.current;
+          const nextKnownAcceptedIds = new Set(knownAcceptedIds || []);
+          if (knownAcceptedIds) {
+            for (const offer of acceptedOffers) {
+              if (!knownAcceptedIds.has(offer.id)) {
+                stopRiderSearchSound();
+                playRiderSearchCue('found');
+              }
+            }
+          }
+          acceptedOffers.forEach(offer => nextKnownAcceptedIds.add(offer.id));
+          knownAcceptedDeliveryOfferIdsRef.current = nextKnownAcceptedIds;
           if (acceptedOffers.length > 0) {
             const assignedRiderId = acceptedOffers.find(offer => offer.rider?.id)?.rider.id;
             if (assignedRiderId) setActiveDriverId(assignedRiderId);
@@ -1077,7 +1131,13 @@ const [authError, setAuthError] = useState('');
       document.removeEventListener('visibilitychange', refreshDeliveryOffers);
       window.clearInterval(refreshInterval);
     };
-  }, [currentUser?.id, currentUser?.role, isPreviewSession]);
+  }, [
+    currentUser?.id,
+    currentUser?.role,
+    isPreviewSession,
+    playRiderSearchCue,
+    stopRiderSearchSound
+  ]);
 
   useEffect(() => {
     if (currentUser?.role !== 'ADMIN' || isPreviewSession) return undefined;
@@ -1336,12 +1396,32 @@ const [authError, setAuthError] = useState('');
   const [routeSequenceSaving, setRouteSequenceSaving] = useState(false);
   const [routeSequenceSummary, setRouteSequenceSummary] = useState(null);
   const [deliverySearchFeedback, setDeliverySearchFeedback] = useState(null);
+  const [riderSearchNow, setRiderSearchNow] = useState(Date.now());
+  const riderSearchRef = useRef({ generation: 0, timerId: null });
+  const riderSearchCountdownSeconds = deliverySearchFeedback?.retryAt
+    ? Math.max(0, Math.ceil((deliverySearchFeedback.retryAt - riderSearchNow) / 1_000))
+    : 0;
   const [respondingOfferId, setRespondingOfferId] = useState('');
   const [dispatchNotifications, setDispatchNotifications] = useState([]);
   const [dispatchNotificationDeliveryId, setDispatchNotificationDeliveryId] = useState('');
   const [dispatchNotificationError, setDispatchNotificationError] = useState('');
   const [clearingDispatchNotificationId, setClearingDispatchNotificationId] = useState('');
   const [clearingAllDispatchNotifications, setClearingAllDispatchNotifications] = useState(false);
+  useEffect(() => {
+    if (deliverySearchFeedback?.state !== 'waiting') return undefined;
+    const updateRiderSearchNow = () => setRiderSearchNow(Date.now());
+    updateRiderSearchNow();
+    const timerId = window.setInterval(updateRiderSearchNow, 1_000);
+    return () => window.clearInterval(timerId);
+  }, [deliverySearchFeedback?.retryAt, deliverySearchFeedback?.state]);
+
+  useEffect(() => () => {
+    if (riderSearchRef.current.timerId !== null) {
+      window.clearTimeout(riderSearchRef.current.timerId);
+    }
+    stopRiderSearchSound();
+  }, [stopRiderSearchSound]);
+
   const onNotificationSoundChange = soundId => {
     updateNotificationSetting('soundId', soundId);
     updateNotificationSetting('preferenceError', '');
@@ -1446,6 +1526,7 @@ const [authError, setAuthError] = useState('');
     acceptsCrossBusinessBatches: currentUser?.acceptsCrossBusinessBatches === true
   });
   const [podStop, setPodStop] = useState(null);
+  const [deliveryCompletion, setDeliveryCompletion] = useState(null);
   const [deliveryVerificationCodes, setDeliveryVerificationCodes] = useState({});
   const [deliveryCodeLookupState, setDeliveryCodeLookupState] = useState({});
   const [deliveryCodeInput, setDeliveryCodeInput] = useState('');
@@ -1453,6 +1534,10 @@ const [authError, setAuthError] = useState('');
   const [deliveryCodeCopiedId, setDeliveryCodeCopiedId] = useState('');
   const podDeliveryCodeLength = Number(podStop?.deliveryVerificationCodeLength) === 4 ? 4 : null;
   const podDeliveryCodeMaxLength = podDeliveryCodeLength || 6;
+  const podIsDarkMode = currentUser?.role === 'DRIVER' ? isDarkMode : isAdminDarkMode;
+  const podFieldClass = podIsDarkMode
+    ? 'w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-slate-100 placeholder:text-slate-500 focus:border-violet-400 focus:outline-none'
+    : 'w-full rounded-xl border border-slate-200 bg-white p-3 text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none';
   const [newStopForm, setNewStopForm] = useState({
     pickupAddress: '',
     pickupLat: null,
@@ -1649,20 +1734,16 @@ const [authError, setAuthError] = useState('');
         ))
           && Number.isFinite(current.lat)
           && Number.isFinite(current.lng);
-        const activeDeliveryCount = Math.max(Number(current.activeDeliveryCount) || 0, stops.filter(stop =>
-          stop.assignedDriverId === driver.id
-          && !unavailableStatuses.has(String(stop.dispatchStatus || stop.status || '').toUpperCase())
-        ).length);
         const vehicleTypeMatches = !newStopForm.requiredVehicleType
           || String(current.vehicleType || current.vehicle_type || '').toUpperCase() === newStopForm.requiredVehicleType;
         const withinSearchRadius = searchPoints.some(point =>
-          calcHaversineDistance(point.lat, point.lng, current.lat, current.lng) <= 5
+          calcHaversineDistance(point.lat, point.lng, current.lat, current.lng) <= 7
         );
         return (current.status === 'ACTIVE' || current.status === undefined)
           && current.isAvailable === true
           && locationIsFresh
           && withinSearchRadius
-          && activeDeliveryCount < 5
+          && (Number(current.pendingOfferCount) || 0) < MAX_PENDING_RIDER_OFFERS
           && vehicleTypeMatches;
       })
       .map(driver => {
@@ -2938,7 +3019,26 @@ const [authError, setAuthError] = useState('');
     setShowAddStopModal(true);
   };
 
-  const requestRidersForStop = async (stop, riderId = '') => {
+  const requestRidersForStop = async (
+    stop,
+    riderId = '',
+    routeStopIds = null,
+    searchGeneration = null
+  ) => {
+    let activeGeneration = searchGeneration;
+    if (activeGeneration === null) {
+      if (riderSearchRef.current.timerId !== null) {
+        window.clearTimeout(riderSearchRef.current.timerId);
+      }
+      activeGeneration = riderSearchRef.current.generation + 1;
+      riderSearchRef.current = {
+        generation: activeGeneration,
+        timerId: null,
+        noRiderAlerted: false
+      };
+    }
+    if (activeGeneration !== riderSearchRef.current.generation) return;
+
     setDeliveryBookingStopId(stop.id);
     if (isPreviewSession || IS_GITHUB_PAGES_DEMO) {
       const sampleRiders = driversList.filter(driver =>
@@ -2955,29 +3055,79 @@ const [authError, setAuthError] = useState('');
       });
       return;
     }
-    setDeliverySearchFeedback({ stopId: stop.id, state: 'searching', message: `Searching for available drivers near ${stop.pickupAddress || 'the pickup'}…` });
+    setDeliveryBookingStep('SEARCHING');
+    setDeliverySearchFeedback({
+      stopId: stop.id,
+      state: 'searching',
+      message: `Searching for available drivers near ${stop.pickupAddress || 'the pickup'}…`
+    });
+    startRiderSearchSoundLoop();
     try {
-      const { riderCount } = await apiRequest(`/api/stops/${encodeURIComponent(stop.id)}/offers`, {
-        method: 'POST',
-        body: JSON.stringify({
-          ...(riderId ? { riderId } : {}),
-          ...(routeOriginCoordinates[currentUser.id]
-            ? { businessOrigin: routeOriginCoordinates[currentUser.id] }
-            : {})
+      const requestBody = {
+        ...(riderId ? { riderId } : {}),
+        ...(routeOriginCoordinates[currentUser.id]
+          ? { businessOrigin: routeOriginCoordinates[currentUser.id] }
+          : {})
+      };
+      const offerResult = routeStopIds?.length > 1
+        ? await apiRequest('/api/stops/route-offers', {
+          method: 'POST',
+          body: JSON.stringify({ stopIds: routeStopIds, ...requestBody })
         })
-      });
+        : await apiRequest(`/api/stops/${encodeURIComponent(stop.id)}/offers`, {
+          method: 'POST',
+          body: JSON.stringify(requestBody)
+        });
+      if (activeGeneration !== riderSearchRef.current.generation) return;
+      const { riderCount } = offerResult;
+      if (riderCount === 0) {
+        if (!riderSearchRef.current.noRiderAlerted) {
+          riderSearchRef.current.noRiderAlerted = true;
+          playRiderSearchCue('notFound');
+        }
+        const retryAt = Date.now() + RIDER_SEARCH_RETRY_DELAY_MS;
+        setDeliverySearchFeedback({
+          stopId: stop.id,
+          state: 'waiting',
+          retryAt,
+          message: 'No eligible rider yet. We will automatically search again.'
+        });
+        riderSearchRef.current.timerId = window.setTimeout(() => {
+          riderSearchRef.current.timerId = null;
+          void requestRidersForStop(stop, riderId, routeStopIds, activeGeneration);
+        }, RIDER_SEARCH_RETRY_DELAY_MS);
+        return;
+      }
+      stopRiderSearchSound();
       setDeliverySearchFeedback({
         stopId: stop.id,
-        state: riderCount > 0 ? 'offered' : 'empty',
-        message: riderCount > 0
-          ? `Offer sent to ${riderCount} ${riderId ? 'selected' : 'nearby'} driver${riderCount === 1 ? '' : 's'}. The driver appears on the live map after accepting.`
-          : 'No eligible drivers were found within the current search radius. Check availability and live location, then search again.'
+        state: 'offered',
+        message: `Offer sent to ${riderCount} ${riderId ? 'selected' : 'nearby'} driver${riderCount === 1 ? '' : 's'}. The driver appears on the live map after accepting.`
       });
-      setDeliveryBookingStep(riderCount > 0 ? 'SEARCHING' : 'RIDERS');
     } catch (error) {
+      if (activeGeneration !== riderSearchRef.current.generation) return;
+      stopRiderSearchSound();
       console.error('Could not send rider offers:', error);
       setDeliverySearchFeedback({ stopId: stop.id, state: 'error', message: `Driver search failed: ${error.message}` });
     }
+  };
+
+  const pauseRiderSearch = () => {
+    stopRiderSearchSound();
+    if (riderSearchRef.current.timerId !== null) {
+      window.clearTimeout(riderSearchRef.current.timerId);
+    }
+    riderSearchRef.current = {
+      generation: riderSearchRef.current.generation + 1,
+      timerId: null,
+      noRiderAlerted: false
+    };
+    setDeliverySearchFeedback({
+      stopId: deliveryBookingStopId,
+      state: 'paused',
+      message: 'Rider search paused. You can resume it from the rider list.'
+    });
+    setDeliveryBookingStep('RIDERS');
   };
 
   const cancelDriverAssignment = async (stop, { confirmed = false } = {}) => {
@@ -3214,35 +3364,11 @@ const [authError, setAuthError] = useState('');
         await issueDeliveryVerificationCode(stop.id);
       }
       if (findRider) {
-        const offerResult = destinations.length > 1
-          ? await apiRequest('/api/stops/route-offers', {
-            method: 'POST',
-            body: JSON.stringify({
-              stopIds: stopPayloads.map(stop => stop.id),
-              ...(newStopForm.assignedDriverId ? { riderId: newStopForm.assignedDriverId } : {}),
-              ...(routeOriginCoordinates[currentUser.id]
-                ? { businessOrigin: routeOriginCoordinates[currentUser.id] }
-                : {})
-            })
-          })
-          : await apiRequest(`/api/stops/${encodeURIComponent(stopPayloads[0].id)}/offers`, {
-            method: 'POST',
-            body: JSON.stringify({
-              ...(newStopForm.assignedDriverId ? { riderId: newStopForm.assignedDriverId } : {}),
-              ...(routeOriginCoordinates[currentUser.id]
-                ? { businessOrigin: routeOriginCoordinates[currentUser.id] }
-                : {})
-            })
-          });
-        const { riderCount } = offerResult;
-        setDeliverySearchFeedback({
-          stopId: stopPayloads[0].id,
-          state: riderCount > 0 ? 'offered' : 'empty',
-          message: riderCount > 0
-            ? `Searching live: one offer for this ${destinations.length}-destination trip was sent to ${riderCount} eligible rider${riderCount === 1 ? '' : 's'}.`
-            : 'Delivery saved. No eligible rider was found within the current search radius; you can retry from Unassigned Stops.'
-        });
-        setDeliveryBookingStep(riderCount > 0 ? 'SEARCHING' : 'RIDERS');
+        await requestRidersForStop(
+          stopPayloads[0],
+          newStopForm.assignedDriverId,
+          stopPayloads.map(stop => stop.id)
+        );
       }
       if (!isDropLagSendFlow) {
         setNewStopForm({
@@ -3625,20 +3751,23 @@ const [authError, setAuthError] = useState('');
 
   };
 
-  // --- OPENSTREETMAP DIRECT NAVIGATION ---
+  // --- EXTERNAL NAVIGATION ---
   const getNavigationOrigin = () => {
+    const targetDriverId = currentUser?.role === 'DRIVER' ? currentUser.id : activeDriverId;
+    const driverObj = users.find(user => user.id === targetDriverId);
+    if (currentUser?.role === 'DRIVER') {
+      if (isGpsActive && gpsPos) return `${gpsPos.lat},${gpsPos.lng}`;
+      if (driverObj && typeof driverObj.lat === 'number' && typeof driverObj.lng === 'number') {
+        return `${driverObj.lat},${driverObj.lng}`;
+      }
+      return '';
+    }
+
     const savedCoordinates = currentUser ? routeOriginCoordinates[currentUser.id] : null;
     if (savedCoordinates && Number.isFinite(savedCoordinates.lat) && Number.isFinite(savedCoordinates.lng)) {
       return `${savedCoordinates.lat},${savedCoordinates.lng}`;
     }
     if (routeOriginAddress.trim()) return routeOriginAddress.trim();
-
-    const targetDriverId = currentUser?.role === 'DRIVER' ? currentUser.id : activeDriverId;
-    const driverObj = users.find(u => u.id === targetDriverId);
-
-    if (isGpsActive && gpsPos && currentUser?.role === 'DRIVER') {
-      return `${gpsPos.lat},${gpsPos.lng}`;
-    }
 
     if (driverObj && typeof driverObj.lat === 'number' && typeof driverObj.lng === 'number') {
       return `${driverObj.lat},${driverObj.lng}`;
@@ -3747,11 +3876,26 @@ const [authError, setAuthError] = useState('');
     return stop?.name || 'delivery location';
   };
 
+  const getNextNavigationDestination = stop => {
+    const status = String(stop?.dispatchStatus || stop?.status || '').toUpperCase();
+    const headingToPickup = [
+      'RIDER_ASSIGNED',
+      'RIDER_ACCEPTED',
+      'HEADING_TO_PICKUP',
+      'ARRIVED_AT_PICKUP'
+    ].includes(status);
+    if (!headingToPickup) return getStopDestination(stop);
+    if (typeof stop?.pickupLat === 'number' && typeof stop?.pickupLng === 'number') {
+      return `${stop.pickupLat},${stop.pickupLng}`;
+    }
+    return stop?.pickupAddress || stop?.pickupLocation || getStopDestination(stop);
+  };
+
   const launchSingleStopMapNav = (stop, e) => {
     if (e) e.stopPropagation();
     const origin = getNavigationOrigin();
-    const destination = getStopDestination(stop);
-    window.open(openStreetMapDirectionsUrl([origin, destination]), '_blank', 'noopener,noreferrer');
+    const destination = getNextNavigationDestination(stop);
+    window.open(googleMapsDirectionsUrl({ origin, destination }), '_blank', 'noopener,noreferrer');
   };
 
   const launchMultiStopMapNav = () => {
@@ -3760,7 +3904,11 @@ const [authError, setAuthError] = useState('');
     const origin = getNavigationOrigin();
     const routeStops = activeDriverStops.slice(0, 10);
     window.open(
-      openStreetMapDirectionsUrl([origin, ...routeStops.map(getStopDestination)]),
+      googleMapsDirectionsUrl({
+        origin,
+        destination: getStopDestination(routeStops.at(-1)),
+        waypoints: routeStops.slice(0, -1).map(getStopDestination)
+      }),
       '_blank',
       'noopener,noreferrer'
     );
@@ -3799,7 +3947,7 @@ const [authError, setAuthError] = useState('');
     const point = getCanvasPoint(e);
     if (!point) return;
     ctx.lineTo(point.x, point.y);
-    ctx.strokeStyle = '#ffffff';
+    ctx.strokeStyle = podIsDarkMode ? '#ffffff' : '#312c51';
     ctx.lineWidth = 3;
     ctx.stroke();
     setSignatureCaptured(true);
@@ -3876,6 +4024,7 @@ const [authError, setAuthError] = useState('');
       customerPhoto,
       deliveredAt: new Date().toISOString()
     };
+    let completedDelivery = { ...podStop, ...deliveryPayload };
 
     setPodSaving(true);
     try {
@@ -3906,6 +4055,7 @@ const [authError, setAuthError] = useState('');
             })
           }
         );
+        completedDelivery = completedStop;
         setStops(previous => previous.map(stop =>
           stop.id === completedStop.id ? { ...stop, ...completedStop } : stop
         ));
@@ -3940,7 +4090,11 @@ const [authError, setAuthError] = useState('');
       ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
     }
     setPodSaving(false);
-    window.alert('Delivery completed and proof of delivery saved.');
+    if (currentUser?.role === 'DRIVER') {
+      setDeliveryCompletion({ stop: completedDelivery });
+    } else {
+      window.alert('Delivery completed and proof of delivery saved.');
+    }
   };
 
   const clearActiveRoute = () => {
@@ -4914,6 +5068,8 @@ const [authError, setAuthError] = useState('');
           payoutError={payoutError}
           payoutNotice={payoutNotice}
           deliveryOfferError={deliveryOfferError}
+          deliveryCompletion={deliveryCompletion}
+          onDismissDeliveryCompletion={() => setDeliveryCompletion(null)}
           routeStatus={driverRouteStatus}
           respondingOfferId={respondingOfferId}
           isPreviewSession={isPreviewSession}
@@ -5272,10 +5428,12 @@ const [authError, setAuthError] = useState('');
                         (total, batchStop) => total + Number(batchStop.packageWeightKg || 0),
                         0
                       );
-                      const mapUrl = openStreetMapDirectionsUrl([
-                        pickupPoint,
-                        ...routeStops.map(batchStop => `${batchStop.lat},${batchStop.lng}`)
-                      ]);
+                      const destinationPoints = routeStops.map(batchStop => `${batchStop.lat},${batchStop.lng}`);
+                      const mapUrl = googleMapsDirectionsUrl({
+                        origin: pickupPoint,
+                        destination: destinationPoints.at(-1),
+                        waypoints: destinationPoints.slice(0, -1)
+                      });
                       return (
                         <article key={offer.id} className="rounded-xl border border-amber-200 bg-white p-3">
                           <div className="flex items-start justify-between gap-2">
@@ -5945,7 +6103,7 @@ const [authError, setAuthError] = useState('');
                           className="flex-1 py-1 px-2 bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30 text-emerald-400 font-bold text-[10px] rounded-lg flex items-center justify-center space-x-1 transition-all"
                         >
                           <Target className="w-3 h-3" />
-                          <span>OpenStreetMap</span>
+                          <span>Google Maps</span>
                         </button>
 
                         {currentUser.role === 'DRIVER' && stop.dispatchStatus === 'HEADING_TO_PICKUP' && (
@@ -6873,7 +7031,23 @@ const [authError, setAuthError] = useState('');
                       ? deliverySearchFeedback.message
                       : `Sending your delivery request near ${bookingStop?.pickupAddress || newStopForm.pickupAddress}.`}
                   </p>
+                  {deliverySearchFeedback?.stopId === deliveryBookingStopId
+                    && deliverySearchFeedback.state === 'waiting' && (
+                    <p role="status" className="mt-3 text-sm font-bold text-violet-800">
+                      {`Searching again in ${Math.floor(riderSearchCountdownSeconds / 60)}:${String(riderSearchCountdownSeconds % 60).padStart(2, '0')}`}
+                    </p>
+                  )}
                 </div>
+                {deliverySearchFeedback?.stopId === deliveryBookingStopId
+                  && deliverySearchFeedback.state === 'waiting' && (
+                  <button
+                    type="button"
+                    onClick={pauseRiderSearch}
+                    className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    Pause rider search
+                  </button>
+                )}
                 {deliverySearchFeedback?.stopId === deliveryBookingStopId && deliverySearchFeedback.state === 'error' && bookingStop && (
                   <button
                     type="button"
@@ -6888,11 +7062,17 @@ const [authError, setAuthError] = useState('');
                   type="button"
                   onClick={() => {
                     setSelectedBookingRiderId('');
-                    setDeliveryBookingStep('RIDERS');
+                    if (deliverySearchFeedback?.state === 'waiting') {
+                      pauseRiderSearch();
+                    } else {
+                      setDeliveryBookingStep('RIDERS');
+                    }
                   }}
                   className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
                 >
-                  View rider list
+                  {deliverySearchFeedback?.state === 'waiting'
+                    ? 'Choose a rider manually'
+                    : 'View rider list'}
                 </button>
               </div>
             )}
@@ -7305,13 +7485,15 @@ const [authError, setAuthError] = useState('');
                   )}
 
                   {bookingStop && selectedBookingRider.isAvailable
-                    && selectedBookingRider.activeDeliveryCount < MAX_ACTIVE_RIDER_DELIVERIES && (
+                    && (Number(selectedBookingRider.pendingOfferCount) || 0) < MAX_PENDING_RIDER_OFFERS && (
                     <button
                       type="button"
                       onClick={() => requestRidersForStop(bookingStop, selectedBookingRider.id)}
                       className="mt-4 w-full rounded-xl bg-violet-700 px-4 py-3 text-sm font-extrabold text-white hover:bg-violet-800"
                     >
-                      Send delivery offer
+                      {selectedBookingRider.activeDeliveryCount >= MAX_ACTIVE_RIDER_DELIVERIES
+                        ? 'Queue delivery offer'
+                        : 'Send delivery offer'}
                     </button>
                   )}
                   {bookingStop && !selectedBookingRider.isAvailable && (
@@ -7321,7 +7503,12 @@ const [authError, setAuthError] = useState('');
                   )}
                   {bookingStop && selectedBookingRider.activeDeliveryCount >= MAX_ACTIVE_RIDER_DELIVERIES && (
                     <p className="mt-4 text-xs text-slate-500">
-                      This rider has reached the maximum of {MAX_ACTIVE_RIDER_DELIVERIES} active deliveries.
+                      This rider is at the {MAX_ACTIVE_RIDER_DELIVERIES}-delivery limit. The offer will stay pending and can be accepted when a slot opens.
+                    </p>
+                  )}
+                  {bookingStop && (Number(selectedBookingRider.pendingOfferCount) || 0) >= MAX_PENDING_RIDER_OFFERS && (
+                    <p className="mt-4 text-xs text-slate-500">
+                      This rider already has two pending offers. Try again after one is accepted, declined, or removed.
                     </p>
                   )}
                 </div>
@@ -8102,74 +8289,154 @@ const [authError, setAuthError] = useState('');
 
       {/* --- MODAL 3: DELIVERY CONFIRMATION --- */}
       {podStop && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-3xl border border-slate-800 bg-slate-900 p-5 text-xs shadow-2xl sm:p-6">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPodStop(null)}
-                  aria-label="Back to rider dashboard"
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-black hover:bg-slate-100"
-                >
-                  <ChevronLeft className="h-5 w-5" />
-                </button>
-                <h3 className="text-sm font-bold text-slate-100">Confirm Delivery</h3>
-              </div>
-              <button onClick={() => setPodStop(null)} className="text-slate-400 hover:text-white">
-                <XCircle className="w-5 h-5" />
+        <div className={`fixed inset-0 z-50 flex items-center justify-center backdrop-blur-sm ${podIsDarkMode ? 'bg-slate-950/85' : 'bg-slate-950/35'} p-0 sm:p-4`}>
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delivery-confirmation-title"
+            className={`flex h-[100dvh] w-full max-w-[500px] flex-col overflow-y-auto p-5 shadow-2xl sm:h-auto sm:max-h-[92dvh] sm:rounded-3xl sm:p-6 ${podIsDarkMode ? 'border-slate-700 bg-slate-900 text-slate-100 sm:border' : 'border-slate-200 bg-white text-slate-950 sm:border'}`}
+          >
+            <header className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setPodStop(null)}
+                aria-label="Back to rider dashboard"
+                className={`grid h-10 w-10 place-items-center rounded-full ${podIsDarkMode ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                <ChevronLeft className="h-5 w-5" aria-hidden="true" />
               </button>
+              <h2 className={`text-sm font-bold ${podIsDarkMode ? 'text-slate-100' : 'text-slate-800'}`}>Drop off</h2>
+              <button
+                type="button"
+                onClick={() => setPodStop(null)}
+                aria-label="Close delivery confirmation"
+                className={`grid h-10 w-10 place-items-center rounded-full ${podIsDarkMode ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-500 hover:bg-slate-100'}`}
+              >
+                <XCircle className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="mt-7 text-center">
+              <h1 id="delivery-confirmation-title" className={`text-2xl font-black sm:text-3xl ${podIsDarkMode ? 'text-slate-50' : 'text-slate-950'}`}>
+                {podStop.deliveryVerificationRequired ? 'Enter recipient’s code' : 'Confirm delivery'}
+              </h1>
+              <p className={`mx-auto mt-3 max-w-md text-sm leading-relaxed ${podIsDarkMode ? 'text-slate-300' : 'text-slate-500'}`}>
+                {podStop.deliveryVerificationRequired
+                  ? `Ask ${podStop.name || 'the recipient'} for the code shared by the sender to confirm delivery.`
+                  : 'Confirm who received the package and save the delivery proof.'}
+              </p>
             </div>
 
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800">
-              <div className="font-bold text-slate-200">{podStop.name}</div>
-              <div className="text-[10px] text-slate-400">{podStop.address}</div>
+            <div className={`mt-6 rounded-2xl border p-4 ${podIsDarkMode ? 'border-slate-700 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
+              <p className={`text-[10px] font-extrabold uppercase tracking-wide ${podIsDarkMode ? 'text-violet-300' : 'text-violet-700'}`}>
+                Recipient name &amp; phone number
+              </p>
+              <p className={`mt-2 text-sm font-bold ${podIsDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
+                {podStop.name || 'Recipient name not provided'}
+              </p>
+              {podStop.receiverPhone ? (
+                <a
+                  href={`tel:${podStop.receiverPhone}`}
+                  className={`mt-1 inline-block text-sm font-semibold ${podIsDarkMode ? 'text-violet-300' : 'text-violet-700'}`}
+                >
+                  {podStop.receiverPhone}
+                </a>
+              ) : (
+                <p className={`mt-1 text-xs ${podIsDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Phone number not provided</p>
+              )}
+              <p className={`mt-3 border-t pt-3 text-xs leading-relaxed ${podIsDarkMode ? 'border-slate-700 text-slate-400' : 'border-slate-200 text-slate-600'}`}>
+                {podStop.address || 'Delivery address not provided'}
+              </p>
             </div>
 
             {podStop.deliveryVerificationRequired && (
-              <div>
-                <label htmlFor="delivery-verification-code" className="text-slate-400 font-semibold block mb-1">
-                  Recipient delivery code <span className="text-rose-300">(required)</span>
+              <div className="mt-6">
+                <label htmlFor="delivery-verification-code" className={`mb-3 block text-sm font-semibold ${podIsDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                  Delivery code <span className="text-rose-500">(required)</span>
                 </label>
-                <input
-                  id="delivery-verification-code"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={podDeliveryCodeMaxLength}
-                  required
-                  value={deliveryCodeInput}
-                  onChange={event => setDeliveryCodeInput(
-                    event.target.value.replace(/\D/g, '').slice(0, podDeliveryCodeMaxLength)
-                  )}
-                  placeholder={podDeliveryCodeLength
-                    ? 'Enter the 4-digit code'
-                    : 'Enter 4 digits (6 for older deliveries)'}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 font-mono tracking-[0.3em] text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
+                <div className={`relative mx-auto w-full max-w-[340px] rounded-xl focus-within:ring-2 ${podIsDarkMode ? 'focus-within:ring-violet-400' : 'focus-within:ring-violet-300'}`}>
+                  <div
+                    aria-hidden="true"
+                    className="grid gap-2"
+                    style={{ gridTemplateColumns: `repeat(${podDeliveryCodeMaxLength}, minmax(0, 1fr))` }}
+                  >
+                    {Array.from({ length: podDeliveryCodeMaxLength }, (_, index) => (
+                      <span
+                        key={index}
+                        className={`grid aspect-square max-h-[72px] place-items-center rounded-xl border text-2xl font-medium ${podIsDarkMode ? 'border-slate-600 text-slate-200' : 'border-violet-300 text-slate-600'}`}
+                      >
+                        {deliveryCodeInput[index] || ''}
+                      </span>
+                    ))}
+                  </div>
+                  <input
+                    id="delivery-verification-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={podDeliveryCodeMaxLength}
+                    required
+                    aria-label={`Enter the ${podDeliveryCodeMaxLength}-digit recipient delivery code`}
+                    value={deliveryCodeInput}
+                    onChange={event => setDeliveryCodeInput(
+                      event.target.value.replace(/\D/g, '').slice(0, podDeliveryCodeMaxLength)
+                    )}
+                    className="absolute inset-0 h-full w-full cursor-text opacity-0"
+                  />
+                </div>
+                <p className={`mt-2 text-center text-xs ${podIsDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {podDeliveryCodeLength
+                    ? 'Enter the four-digit code shared by the sender.'
+                    : 'Enter the four-digit code (six digits for older deliveries).'}
+                </p>
               </div>
             )}
 
-            <div>
-              <label htmlFor="delivery-customer-name" className="text-slate-400 font-semibold block mb-1">
-                Customer Name <span className="text-rose-300">(required)</span>
-              </label>
+            <label htmlFor="delivery-customer-name" className={`mt-6 block text-sm font-semibold ${podIsDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+              Person receiving package <span className="text-rose-500">(required)</span>
               <input
                 id="delivery-customer-name"
                 type="text"
                 required
                 value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
+                onChange={event => setCustomerName(event.target.value)}
                 placeholder="Name of the person receiving the delivery"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
+                className={`${podFieldClass} mt-2`}
               />
+            </label>
+
+            <label className={`mt-5 block text-sm font-semibold ${podIsDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+              Additional notes
+              <textarea
+                value={driverNotes}
+                onChange={event => setDriverNotes(event.target.value)}
+                rows={3}
+                placeholder="Add delivery confirmation notes..."
+                className={`${podFieldClass} mt-2 resize-y`}
+              />
+            </label>
+
+            <div className={`mt-5 rounded-3xl p-5 ${podIsDarkMode ? 'bg-slate-800' : 'bg-slate-100'}`}>
+              <div className="flex items-center justify-between gap-3">
+                <p className={`text-sm font-semibold ${podIsDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>Trip earnings</p>
+                <p className={`text-lg font-black ${podIsDarkMode ? 'text-violet-300' : 'text-violet-800'}`}>
+                  {getRecordedRiderEarnings(podStop) === null
+                    ? 'Not recorded'
+                    : formatNaira(getRecordedRiderEarnings(podStop))}
+                </p>
+              </div>
+              <p className={`mt-2 text-xs ${podIsDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                Earnings shown are the recorded rider payout for this delivery.
+              </p>
             </div>
 
-            <div>
-              <label className="text-slate-400 font-semibold block mb-1">
-                Customer Signature <span className="text-rose-300">(required)</span>
+            <div className="mt-5">
+              <label className={`block text-sm font-semibold ${podIsDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                Customer signature <span className="text-rose-500">(required)</span>
               </label>
-              <p className="mb-1 text-[10px] text-slate-500">Ask the customer to sign in the box below.</p>
+              <p className={`mb-2 mt-1 text-xs ${podIsDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                Ask the recipient to sign below.
+              </p>
               <canvas
                 ref={canvasRef}
                 width={360}
@@ -8181,7 +8448,7 @@ const [authError, setAuthError] = useState('');
                 onTouchStart={startDrawing}
                 onTouchMove={draw}
                 onTouchEnd={stopDrawing}
-                className="w-full h-28 bg-slate-950 border border-slate-800 rounded-xl cursor-crosshair touch-none"
+                className={`h-28 w-full cursor-crosshair rounded-xl border touch-none ${podIsDarkMode ? 'border-slate-700 bg-slate-950' : 'border-slate-300 bg-white'}`}
               />
               <button
                 type="button"
@@ -8192,13 +8459,13 @@ const [authError, setAuthError] = useState('');
                   setSignatureCaptured(false);
                   setPodError('');
                 }}
-                className="mt-1 text-[10px] font-semibold text-slate-400 hover:text-white"
+                className={`mt-2 text-xs font-semibold ${podIsDarkMode ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
               >
                 Clear signature
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="mt-5 space-y-2">
               <input
                 ref={photoInputRef}
                 type="file"
@@ -8210,41 +8477,38 @@ const [authError, setAuthError] = useState('');
               <button
                 type="button"
                 onClick={() => photoInputRef.current?.click()}
-                className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold rounded-xl"
+                className={`w-full rounded-xl border px-4 py-3 text-sm font-bold ${podIsDarkMode ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
               >
-                Take / Choose Delivery Photo
+                Take / Choose delivery photo
               </button>
               {customerPhoto && (
                 <img
                   src={customerPhoto}
                   alt="Delivery proof"
-                  className="max-h-40 w-full rounded-xl border border-slate-800 object-contain bg-slate-950"
+                  className={`max-h-40 w-full rounded-xl border object-contain ${podIsDarkMode ? 'border-slate-700 bg-slate-950' : 'border-slate-200 bg-slate-50'}`}
                 />
               )}
-              {photoError && <p className="text-rose-300">{photoError}</p>}
+              {photoError && <p className="text-sm font-semibold text-rose-500">{photoError}</p>}
             </div>
 
-            <div>
-              <label className="text-slate-400 font-semibold block mb-1">Driver Notes</label>
-              <textarea
-                value={driverNotes}
-                onChange={(e) => setDriverNotes(e.target.value)}
-                rows={3}
-                placeholder="Delivery confirmation notes..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            {podError && <p className="text-rose-300 font-semibold">{podError}</p>}
+            {podError && <p role="alert" className="mt-4 text-sm font-semibold text-rose-500">{podError}</p>}
 
             <button
+              type="button"
               onClick={confirmPODDelivery}
               disabled={podSaving}
-              className="w-full py-3 bg-emerald-500 text-slate-950 font-bold rounded-xl hover:bg-emerald-400 disabled:cursor-wait disabled:opacity-60 transition-all shadow-lg"
+              className="mt-5 w-full rounded-xl bg-violet-700 px-4 py-4 text-sm font-extrabold text-white shadow-lg transition hover:bg-violet-800 disabled:cursor-wait disabled:opacity-60"
             >
-              {podSaving ? 'Saving proof...' : 'Confirm delivery and save proof'}
+              {podSaving ? 'Saving proof…' : 'Verify & complete delivery'}
             </button>
-          </div>
+            <button
+              type="button"
+              onClick={() => setPodStop(null)}
+              className={`mt-3 w-full rounded-xl border px-4 py-3 text-sm font-bold ${podIsDarkMode ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-50'}`}
+            >
+              Back to ride
+            </button>
+          </section>
         </div>
       )}
 

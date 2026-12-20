@@ -19,6 +19,7 @@ import {
   reconcileMapMarkers,
   toMapLibrePoint
 } from './maplibre-markers.js';
+import { googleMapsDirectionsUrl } from './map-navigation.js';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -27,7 +28,6 @@ const ROUTE_REFRESH_MS = 30_000;
 const DEVIATION_REROUTE_COOLDOWN_MS = 15_000;
 const ROUTE_DEVIATION_THRESHOLD_KM = 0.5;
 const MAX_ROUTES = 8;
-const NIGERIA_MAP_BOUNDS = [[2.65, 4.25], [14.70, 13.90]];
 const ACTIVE_DELIVERY_STATUSES = [
   'RIDER_ASSIGNED', 'RIDER_ACCEPTED', 'HEADING_TO_PICKUP',
   'ARRIVED_AT_PICKUP', 'HEADING_TO_DESTINATION'
@@ -122,8 +122,8 @@ export default function MapLibreFleetMap({
   const [usingRoadRoutes, setUsingRoadRoutes] = useState(true);
   const [routeSummaries, setRouteSummaries] = useState([]);
   const [mapError, setMapError] = useState('');
-  const [followPreference, setFollowPreference] = useState(null);
-  const followEnabled = followPreference ?? true;
+  const [followPreference, setFollowPreference] = useState(false);
+  const followEnabled = followPreference;
 
   useEffect(() => {
     requestCallbacksRef.current = { onReadyChange, onDriverSelect, onStopSelect };
@@ -150,6 +150,7 @@ export default function MapLibreFleetMap({
       }),
       cooperativeGestures: false,
       dragPan: true,
+      touchZoomRotate: true,
       attributionControl: true
     });
     map.addControl(new NavigationControl({ visualizePitch: false }), 'top-right');
@@ -158,7 +159,6 @@ export default function MapLibreFleetMap({
     resizeObserver.observe(container);
     map.once('load', () => {
       if (!active) return;
-      map.fitBounds(NIGERIA_MAP_BOUNDS, { padding: 24, duration: 0 });
       map.addSource('delivery-routes', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] }
@@ -172,6 +172,29 @@ export default function MapLibreFleetMap({
           'line-width': ['coalesce', ['get', 'width'], 4],
           'line-opacity': ['coalesce', ['get', 'opacity'], 0.78]
         }
+      });
+      map.on('click', 'delivery-route-lines', event => {
+        const properties = event.features?.[0]?.properties;
+        if (typeof properties?.navigationDestination !== 'string'
+          || !properties.navigationDestination.trim()) return;
+        try {
+          window.open(
+            googleMapsDirectionsUrl({
+              origin: properties.navigationOrigin,
+              destination: properties.navigationDestination
+            }),
+            '_blank',
+            'noopener,noreferrer'
+          );
+        } catch (error) {
+          console.error('Could not open the selected road route in Google Maps:', error);
+        }
+      });
+      map.on('mouseenter', 'delivery-route-lines', () => {
+        map.getCanvas().style.cursor = 'pointer';
+      });
+      map.on('mouseleave', 'delivery-route-lines', () => {
+        map.getCanvas().style.cursor = '';
       });
       const handleUserMapGesture = event => {
         if (!event.originalEvent) return;
@@ -242,85 +265,48 @@ export default function MapLibreFleetMap({
   const centerLat = center.lat;
   const centerLng = center.lng;
   const selectedStop = stops.find(stop => stop.id === selectedStopId);
-  const selectedStopLat = selectedStop?.lat;
-  const selectedStopLng = selectedStop?.lng;
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoaded || !isValidMapLocation(centerLat, centerLng)) return;
-    if (followDriverLocation) {
-      if (followEnabled && !selectedStopId) {
-        const rider = drivers.find(driver => driver.id === selectedDriverId)
-          || drivers.find(driver => isValidMapLocation(driver.lat, driver.lng));
-        const point = isValidMapLocation(currentLocation?.lat, currentLocation?.lng)
-          ? [currentLocation.lng, currentLocation.lat]
-          : rider && isValidMapLocation(rider.lat, rider.lng)
-            ? [rider.lng, rider.lat]
-            : null;
-        if (point) {
-          map.easeTo({
-            center: point,
-            zoom: getCurrentLocationZoom(map.getZoom()),
-            duration: 750
-          });
-        }
-      }
-      return;
-    }
-    if (selectedStopId) return;
-    if (manualMapViewRef.current) return;
-    if (isValidMapLocation(currentLocation?.lat, currentLocation?.lng)) {
+    if (!followDriverLocation || !followEnabled || selectedStopId || manualMapViewRef.current) return;
+    const rider = drivers.find(driver => driver.id === selectedDriverId)
+      || drivers.find(driver => isValidMapLocation(driver.lat, driver.lng));
+    const point = isValidMapLocation(currentLocation?.lat, currentLocation?.lng)
+      ? [currentLocation.lng, currentLocation.lat]
+      : rider && isValidMapLocation(rider.lat, rider.lng)
+        ? [rider.lng, rider.lat]
+        : null;
+    if (point) {
       map.easeTo({
-        center: [currentLocation.lng, currentLocation.lat],
+        center: point,
         zoom: getCurrentLocationZoom(map.getZoom()),
-        duration: 450
+        duration: 750
       });
-      return;
+    } else if (!selectedDriverId) {
+      map.setCenter([centerLng, centerLat]);
     }
-    map.setCenter([centerLng, centerLat]);
   }, [
     centerLat, centerLng, currentLocation, drivers, followDriverLocation,
     followEnabled, mapLoaded, selectedDriverId, selectedStopId
   ]);
 
   useEffect(() => {
-    if (!selectedStopId) return;
-    if (!isValidMapLocation(selectedStopLat, selectedStopLng)) return;
-    mapRef.current?.easeTo({
-      center: [selectedStopLng, selectedStopLat],
-      zoom: Math.max(mapRef.current.getZoom(), 14),
-      duration: 500
-    });
-  }, [selectedStopId, selectedStopLat, selectedStopLng]);
-
-  useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoaded) return;
-    if (followDriverLocation) {
-      lastActiveRideFitKeyRef.current = '';
-      lastCandidateFitKeyRef.current = '';
-      return;
-    }
-    if (selectedStopId && isValidMapLocation(selectedStopLat, selectedStopLng)) {
-      lastActiveRideFitKeyRef.current = '';
-      lastCandidateFitKeyRef.current = '';
-      return;
-    }
-    if (manualMapViewRef.current) return;
-    if (isValidMapLocation(currentLocation?.lat, currentLocation?.lng)) {
-      lastActiveRideFitKeyRef.current = '';
-      lastCandidateFitKeyRef.current = '';
-      return;
-    }
-    const selectedRouteStops = selectedDriverId
-      ? stops.filter(stop => stop.assignedDriverId === selectedDriverId)
-      : [];
     const activeStops = stops.filter(stop =>
       stop.assignedDriverId
-      && ACTIVE_DELIVERY_STATUSES.includes(stop.dispatchStatus)
-      && (!selectedDriverId || stop.assignedDriverId === selectedDriverId)
+      && ACTIVE_DELIVERY_STATUSES.includes(String(stop.dispatchStatus || '').toUpperCase())
     );
-    const routeStops = selectedRouteStops.length > 0 ? selectedRouteStops : activeStops;
-    const selectedRider = drivers.find(driver => driver.id === selectedDriverId)
+    const selectedDriverForStop = selectedStop?.assignedDriverId;
+    const focusDriverId = selectedDriverId || selectedDriverForStop;
+    const routeStops = activeStops.filter(stop =>
+      !focusDriverId || stop.assignedDriverId === focusDriverId
+    );
+    if (selectedStop && !routeStops.some(stop => stop.id === selectedStop.id)) {
+      routeStops.push(selectedStop);
+    }
+    if (manualMapViewRef.current && !selectedStopId && !selectedDriverId) return;
+    const selectedRider = drivers.find(driver => driver.id === focusDriverId)
       || (routeStops[0] && drivers.find(driver => driver.id === routeStops[0].assignedDriverId));
     const hasCurrentLocation = isValidMapLocation(currentLocation?.lat, currentLocation?.lng);
     const focusCoordinates = [
@@ -335,13 +321,12 @@ export default function MapLibreFleetMap({
     ];
     if (focusCoordinates.length > 0) {
       const fitKey = [
-        selectedDriverId || routeStops[0]?.assignedDriverId || '',
-        ...(hasCurrentLocation
-          ? [`origin:${currentLocation.lat.toFixed(4)}:${currentLocation.lng.toFixed(4)}`]
-          : []),
+        focusDriverId || '',
+        selectedStopId || '',
+        hasCurrentLocation ? 'current-location' : 'no-current-location',
         ...routeStops.map(stop => [
           stop.id,
-          stop.dispatchStatus,
+          stop.dispatchStatus || stop.status,
           stop.routeOrder ?? stop.routeSequence ?? '',
           stop.pickupLng ?? '',
           stop.pickupLat ?? '',
@@ -354,7 +339,11 @@ export default function MapLibreFleetMap({
         && fitKey !== lastActiveRideFitKeyRef.current) {
         lastActiveRideFitKeyRef.current = fitKey;
         if (focusCoordinates.length === 1) {
-          map.easeTo({ center: focusCoordinates[0], zoom: 13, duration: 450 });
+          map.easeTo({
+            center: focusCoordinates[0],
+            zoom: hasCurrentLocation ? getCurrentLocationZoom(map.getZoom()) : 13,
+            duration: 450
+          });
         } else {
           const bounds = focusCoordinates.reduce(
             (result, point) => result.extend(point),
@@ -375,6 +364,14 @@ export default function MapLibreFleetMap({
     }
 
     lastActiveRideFitKeyRef.current = '';
+    if (hasCurrentLocation) {
+      map.easeTo({
+        center: [currentLocation.lng, currentLocation.lat],
+        zoom: getCurrentLocationZoom(map.getZoom()),
+        duration: 450
+      });
+      return;
+    }
     if (selectedDriverId) return;
     const candidates = drivers.filter(driver =>
       (driver.isPreviewFixture || (driver.isAvailable && driver.isTracking))
@@ -403,8 +400,8 @@ export default function MapLibreFleetMap({
     const bounds = coordinates.reduce((result, point) => result.extend(point), new LngLatBounds());
     map.fitBounds(bounds, { padding: 72, maxZoom: 12, duration: 450 });
   }, [
-    currentLocation, drivers, followDriverLocation, mapLoaded, mobileBottomSheetVisible,
-    selectedDriverId, selectedStopId, selectedStopLat, selectedStopLng, stops
+    currentLocation, drivers, mapLoaded, mobileBottomSheetVisible,
+    selectedDriverId, selectedStop, selectedStopId, stops
   ]);
 
   useEffect(() => {
@@ -555,7 +552,13 @@ export default function MapLibreFleetMap({
             properties: {
               color: completed ? '#16a34a' : '#2563eb',
               width: completed ? 4 : 3.5,
-              opacity: completed ? 0.9 : 0.68
+              opacity: completed ? 0.9 : 0.68,
+              navigationOrigin: stop.pickupAddress
+                || (isValidMapLocation(stop.pickupLat, stop.pickupLng)
+                  ? `${stop.pickupLat},${stop.pickupLng}`
+                  : ''),
+              navigationDestination: stop.address
+                || (isValidMapLocation(stop.lat, stop.lng) ? `${stop.lat},${stop.lng}` : '')
             },
             geometry: stop.routeLegGeometry
           });
@@ -632,7 +635,15 @@ export default function MapLibreFleetMap({
           allRoadRoutes = allRoadRoutes && route.mode === 'road';
           features.push({
             type: 'Feature',
-            properties: { color: '#f59e0b', width: 5, opacity: 0.92 },
+            properties: {
+              color: '#f59e0b',
+              width: 5,
+              opacity: 0.92,
+              navigationOrigin: `${from.lat},${from.lng}`,
+              navigationDestination: headingToPickup
+                ? stop.pickupAddress || `${to.lat},${to.lng}`
+                : stop.address || `${to.lat},${to.lng}`
+            },
             geometry: route.geometry
           });
           summaries.push({
@@ -705,7 +716,13 @@ export default function MapLibreFleetMap({
           allRoadRoutes = allRoadRoutes && route.mode === 'road';
           features.push({
             type: 'Feature',
-            properties: { color: headingToPickup ? '#b4d83d' : '#25271f' },
+            properties: {
+              color: headingToPickup ? '#b4d83d' : '#25271f',
+              navigationOrigin: `${from.lat},${from.lng}`,
+              navigationDestination: headingToPickup
+                ? stop.pickupAddress || `${to.lat},${to.lng}`
+                : stop.address || `${to.lat},${to.lng}`
+            },
             geometry: route.geometry
           });
           summaries.push({
@@ -808,6 +825,24 @@ export default function MapLibreFleetMap({
         if (!trackedStop) return null;
         const summary = routeSummaries.find(route => route.stopId === trackedStop.id);
         const rider = drivers.find(driver => driver.id === trackedStop.assignedDriverId);
+        const trackedStatus = String(trackedStop.dispatchStatus || trackedStop.status || '').toUpperCase();
+        const headingToPickup = [
+          'RIDER_ASSIGNED', 'RIDER_ACCEPTED', 'HEADING_TO_PICKUP', 'ARRIVED_AT_PICKUP'
+        ].includes(trackedStatus);
+        const navigationDestination = headingToPickup
+          ? trackedStop.pickupAddress
+            || (isValidMapLocation(trackedStop.pickupLat, trackedStop.pickupLng)
+              ? `${trackedStop.pickupLat},${trackedStop.pickupLng}`
+              : '')
+          : trackedStop.address
+            || (isValidMapLocation(trackedStop.lat, trackedStop.lng)
+              ? `${trackedStop.lat},${trackedStop.lng}`
+              : '');
+        const navigationOrigin = isValidMapLocation(currentLocation?.lat, currentLocation?.lng)
+          ? `${currentLocation.lat},${currentLocation.lng}`
+          : rider && isValidMapLocation(rider.lat, rider.lng)
+            ? `${rider.lat},${rider.lng}`
+            : trackedStop.pickupAddress || '';
         const locationIsFresh = Boolean(rider?.isTracking && rider.locationUpdatedAt
           && now - new Date(rider.locationUpdatedAt).getTime() < LOCATION_FRESHNESS_MS);
         return (
@@ -839,6 +874,28 @@ export default function MapLibreFleetMap({
               <p className="mt-1 truncate font-bold">
                 Route: Start → {activeSequence.map(stop => `Stop ${stop.routeSequence}`).join(' → ')}
               </p>
+            )}
+            {navigationDestination && (
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.open(
+                      googleMapsDirectionsUrl({
+                        origin: navigationOrigin,
+                        destination: navigationDestination
+                      }),
+                      '_blank',
+                      'noopener,noreferrer'
+                    );
+                  } catch (error) {
+                    console.error('Could not open delivery navigation in Google Maps:', error);
+                  }
+                }}
+                className="mt-2 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[10px] font-bold text-white"
+              >
+                Open in Google Maps
+              </button>
             )}
           </div>
         );
