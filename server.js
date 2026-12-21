@@ -51,6 +51,7 @@ import {
   verifyDeliveryCode
 } from './server/delivery-verification.js';
 import { sendTermiiSms } from './server/termii-sms.js';
+import { sendTwilioSms, twilioStatusCallbackUrl, validateTwilioSignature } from './server/twilio-sms.js';
 import { verifyGoogleCredential } from './server/google-auth.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
 import {
@@ -899,6 +900,23 @@ function termiiConfiguration() {
   };
 }
 
+function twilioSmsConfiguration() {
+  return {
+    accountSid: process.env.TWILIO_ACCOUNT_SID || '',
+    authToken: process.env.TWILIO_AUTH_TOKEN || '',
+    from: process.env.TWILIO_PHONE_NUMBER || '',
+    messagingServiceSid: process.env.TWILIO_MESSAGING_SERVICE_SID || '',
+    statusCallbackUrl: twilioStatusCallbackUrl(process.env.APP_BASE_URL)
+  };
+}
+
+async function sendRecipientSms(config, phone, message) {
+  if (config.accountSid && config.authToken && (config.from || config.messagingServiceSid)) {
+    return sendTwilioSms({ ...config, phone, message });
+  }
+  return sendTermiiSms({ ...termiiConfiguration(), phone, message });
+}
+
 function deliveryStatusMessage(status) {
   switch (String(status || '').toUpperCase()) {
     case 'RIDER_ACCEPTED':
@@ -920,9 +938,13 @@ function deliveryStatusMessage(status) {
 async function sendDeliveryStatusUpdates(stops, status) {
   const message = deliveryStatusMessage(status);
   if (!message || stops.length === 0) return '';
-  const config = termiiConfiguration();
-  if (!config.apiKey || !config.baseUrl || !config.senderId) {
-    return 'Recipient SMS was not sent because Termii is not fully configured.';
+  const twilioConfig = twilioSmsConfiguration();
+  const termiiConfig = termiiConfiguration();
+  const providerConfigured = (
+    twilioConfig.accountSid && twilioConfig.authToken && (twilioConfig.from || twilioConfig.messagingServiceSid)
+  ) || (termiiConfig.apiKey && termiiConfig.baseUrl && termiiConfig.senderId);
+  if (!providerConfigured) {
+    return 'Recipient SMS was not sent because no SMS provider is fully configured.';
   }
   const failures = [];
   for (const stop of stops) {
@@ -932,7 +954,7 @@ async function sendDeliveryStatusUpdates(stops, status) {
       continue;
     }
     try {
-      await sendTermiiSms({ ...config, phone, message });
+      await sendRecipientSms(twilioConfig, phone, message);
     } catch (error) {
       console.error(`Termii could not send a ${status} update for delivery ${stop.id}:`, error.message);
       failures.push(stop.id);
@@ -1961,6 +1983,32 @@ app.use((request, response, next) => {
   }
   next();
 });
+app.post(
+  '/api/webhooks/twilio/sms-status',
+  express.urlencoded({ extended: false }),
+  (request, response) => {
+    const authToken = process.env.TWILIO_AUTH_TOKEN || '';
+    const callbackUrl = twilioStatusCallbackUrl(process.env.APP_BASE_URL);
+    if (authToken) {
+      const valid = validateTwilioSignature({
+        authToken,
+        signature: request.get('x-twilio-signature'),
+        url: callbackUrl,
+        params: request.body
+      });
+      if (!valid) return response.sendStatus(403);
+    }
+
+    const messageSid = typeof request.body?.MessageSid === 'string'
+      ? request.body.MessageSid
+      : 'unknown';
+    const status = typeof request.body?.MessageStatus === 'string'
+      ? request.body.MessageStatus
+      : 'unknown';
+    console.log(`Twilio SMS status: ${messageSid} ${status}`);
+    return response.sendStatus(204);
+  }
+);
 app.use('/api', (request, response, next) => {
   response.setHeader('Cache-Control', 'private, no-store');
   next();
@@ -6824,11 +6872,11 @@ app.post(
       }
 
       try {
-        await sendTermiiSms({
-          ...termiiConfiguration(),
+        await sendRecipientSms(
+          twilioSmsConfiguration(),
           phone,
-          message: `DropLag delivery verification code: ${code}. Share it only with your rider when they arrive.`
-        });
+          `DropLag delivery verification code: ${code}. Share it only with your rider when they arrive.`
+        );
         await markDeliveryCodeSent(client, stop.id, codeHash);
       } catch (error) {
         console.error(`Could not send the delivery verification SMS for ${stop.id}:`, error.message);
