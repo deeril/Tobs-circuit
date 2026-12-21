@@ -7,6 +7,7 @@ import carDeliveryImage from './assets/droplag-orange-car.png';
 import IntroScreen from './IntroScreen.jsx';
 import { ADMIN_NAV_ITEMS } from './adminNavigation.js';
 import SuperAdminDashboard from './SuperAdminDashboard.jsx';
+import GoogleSignInButton from './GoogleSignInButton.jsx';
 const CustomerCareDashboard = lazy(() => import('./CustomerCareDashboard.jsx'));
 const AdminDashboard = lazy(() => import('./AdminDashboard.jsx'));
 const RiderDashboard = lazy(() => import('./RiderDashboard.jsx'));
@@ -412,6 +413,7 @@ const DEMO_STOP_IDS = new Set(['l1', 'l2', 'l3', 'l4', 'l5', 'l6']);
 const BRAND_LOGO_URL = brandLogo;
 const ORG_LOGOS_STORAGE_KEY = 'tobs_circuit_org_logos';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
 const IS_LOCAL_WALKTHROUGH = import.meta.env.DEV
   && ['localhost', '127.0.0.1'].includes(window.location.hostname)
   && new URLSearchParams(window.location.search).has('preview')
@@ -573,6 +575,7 @@ async function apiRequest(path, options = {}) {
   const method = String(options.method || 'GET').toUpperCase();
   const publicMutation = [
     '/api/auth/login',
+    '/api/auth/google',
     '/api/auth/register-admin',
     '/api/auth/register-driver',
     '/api/auth/password-reset',
@@ -605,7 +608,12 @@ async function apiRequest(path, options = {}) {
         ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {})
       }
     });
-    if (path === '/api/auth/login' || path === '/api/auth/register-admin' || path === '/api/auth/register-driver') {
+    if (
+      path === '/api/auth/login'
+      || path === '/api/auth/google'
+      || path === '/api/auth/register-admin'
+      || path === '/api/auth/register-driver'
+    ) {
       csrfTokenCache = '';
     }
     if (response.status === 401) csrfTokenCache = '';
@@ -842,6 +850,7 @@ function RoutePlannerApp() {
   const [authRole, setAuthRole] = useState('DRIVER'); // 'ADMIN' or 'DRIVER'
   const [rememberLogin, setRememberLogin] = useState(true);
   const [loginForm, setLoginForm] = useState({ email: '', password: '' });
+  const [pendingGoogleCredential, setPendingGoogleCredential] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [showPasswordHelp, setShowPasswordHelp] = useState(Boolean(passwordResetToken));
   const [passwordHelpEmail, setPasswordHelpEmail] = useState('');
@@ -2149,6 +2158,67 @@ const [authError, setAuthError] = useState('');
   };
 
   // --- AUTHENTICATION LOGIC ---
+  const handleGoogleSignIn = async credential => {
+    setAuthError('');
+    if (IS_GITHUB_PAGES_DEMO) {
+      setAuthError('Google sign-in requires the connected account service. Open the deployed app to continue.');
+      return;
+    }
+    if (!credentialsReady) {
+      setAuthError('Account security is still initializing. Please try again in a moment.');
+      return;
+    }
+
+    try {
+      const intent = authTab === 'REGISTER' ? 'REGISTER' : 'LOGIN';
+      const prepareAdminRegistration = intent === 'REGISTER' && authRole === 'ADMIN';
+      const result = await apiRequest('/api/auth/google', {
+        method: 'POST',
+        body: JSON.stringify({
+          credential,
+          intent: prepareAdminRegistration ? 'PREPARE_REGISTER' : intent,
+          role: authRole,
+          inviteToken: registerForm.inviteToken,
+          remember: rememberLogin
+        })
+      });
+      if (prepareAdminRegistration) {
+        setPendingGoogleCredential(credential);
+        setRegisterForm(previous => ({
+          ...previous,
+          name: result.profile.name,
+          email: result.profile.email,
+          password: ''
+        }));
+        setConfirmPassword('');
+        setAuthError('');
+        return;
+      }
+
+      const { user } = result;
+
+      if (user.role === 'ADMIN') {
+        setActiveAdminView('OVERVIEW');
+        setShowDeliveryTypePicker(false);
+      }
+      if (user.role === 'DRIVER') {
+        setShowDeliveryTypePicker(false);
+        setActiveDriverId(user.id);
+        setDriverApplicationForm(previous => ({
+          ...previous,
+          fullName: user.name || previous.fullName,
+          phone: user.phone || previous.phone,
+          vehicleType: registerForm.vehicleType || previous.vehicleType
+        }));
+      }
+      setCurrentUser(user);
+      cacheSessionUser(user);
+      setAuthError('');
+    } catch (error) {
+      setAuthError(error.message);
+    }
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -2189,6 +2259,38 @@ const [authError, setAuthError] = useState('');
    setAuthError('Account registration requires the connected account service. Open the deployed app to register.');
    return;
  }
+
+  if (pendingGoogleCredential) {
+    if (!registerForm.orgName.trim()) {
+      setAuthError('Enter your organization or fleet name before continuing.');
+      return;
+    }
+    if (!credentialsReady) {
+      setAuthError('Connecting to the account service. Please try again in a moment.');
+      return;
+    }
+    try {
+      const { user } = await apiRequest('/api/auth/google', {
+        method: 'POST',
+        body: JSON.stringify({
+          credential: pendingGoogleCredential,
+          intent: 'REGISTER',
+          role: 'ADMIN',
+          orgName: registerForm.orgName,
+          remember: true
+        })
+      });
+      setActiveAdminView('OVERVIEW');
+      setShowDeliveryTypePicker(false);
+      setCurrentUser(user);
+      cacheSessionUser(user);
+      setPendingGoogleCredential('');
+      setAuthError('');
+    } catch (error) {
+      setAuthError(error.message);
+    }
+    return;
+  }
 
   if (registerForm.password !== confirmPassword) {
     setAuthError('Passwords do not match. Please check and try again.');
@@ -4252,7 +4354,11 @@ const [authError, setAuthError] = useState('');
             <button
               type="button"
               aria-pressed={authTab === 'LOGIN'}
-              onClick={() => { setAuthTab('LOGIN'); setAuthError(''); }}
+              onClick={() => {
+                setAuthTab('LOGIN');
+                setPendingGoogleCredential('');
+                setAuthError('');
+              }}
               className={`auth-tab-button py-2 rounded-xl transition-all ${authTab === 'LOGIN' ? 'is-active bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-white'}`}
             >
               Log In
@@ -4488,6 +4594,20 @@ const [authError, setAuthError] = useState('');
             </form>
           )}
 
+          {!invitationToken && authTab === 'LOGIN' && !showPasswordHelp && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-3 text-[10px] font-semibold text-slate-500">
+                <span className="h-px flex-1 bg-slate-700" />
+                <span>or</span>
+                <span className="h-px flex-1 bg-slate-700" />
+              </div>
+              <GoogleSignInButton
+                clientId={GOOGLE_CLIENT_ID}
+                onCredential={handleGoogleSignIn}
+              />
+            </div>
+          )}
+
           {/* TAB 2: REGISTER FORM */}
           {authTab === 'REGISTER' && (
             <form onSubmit={handleRegister} className="space-y-3 text-xs">
@@ -4497,11 +4617,18 @@ const [authError, setAuthError] = useState('');
                 <p className="rounded-xl border border-violet-200 bg-violet-50 p-3 text-center font-bold text-violet-900">
                   Driver application for {registerForm.orgName || 'your invited fleet'}
                 </p>
+              ) : pendingGoogleCredential ? (
+                <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center font-bold text-emerald-900">
+                  Google account verified. Enter your organization or fleet name to finish registration.
+                </p>
               ) : (
               <div className="grid grid-cols-2 gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setAuthRole('ADMIN')}
+                  onClick={() => {
+                    setPendingGoogleCredential('');
+                    setAuthRole('ADMIN');
+                  }}
                   className={`py-2 rounded-lg font-bold flex items-center justify-center space-x-1.5 ${authRole === 'ADMIN' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
                 >
                   <Shield className="w-3.5 h-3.5" />
@@ -4509,7 +4636,10 @@ const [authError, setAuthError] = useState('');
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAuthRole('DRIVER')}
+                  onClick={() => {
+                    setPendingGoogleCredential('');
+                    setAuthRole('DRIVER');
+                  }}
                   className={`py-2 rounded-lg font-bold flex items-center justify-center space-x-1.5 ${authRole === 'DRIVER' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
                 >
                   <Truck className="w-3.5 h-3.5" />
@@ -4524,26 +4654,30 @@ const [authError, setAuthError] = useState('');
                   type="text"
                   required
                   placeholder={authRole === 'ADMIN' ? "e.g. Chief Dispatcher Alabi" : "e.g. Tunde Bakare"}
+                  readOnly={Boolean(pendingGoogleCredential)}
                   value={registerForm.name}
                   onChange={(e) => setRegisterForm({ ...registerForm, name: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className={`grid grid-cols-1 gap-2${pendingGoogleCredential ? '' : ' sm:grid-cols-2'}`}>
                 <div>
                   <label className="block text-slate-400 font-semibold mb-1">Email Address</label>
                   <input
                     type="email"
                     required
                     placeholder="user@domain.com"
-                    readOnly={authRole === 'DRIVER' && Boolean(registerForm.inviteToken && registerForm.email)}
+                    readOnly={Boolean(pendingGoogleCredential)
+                      || (authRole === 'DRIVER' && Boolean(registerForm.inviteToken && registerForm.email))}
                     value={registerForm.email}
                     onChange={(e) => setRegisterForm({ ...registerForm, email: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
 
+               {!pendingGoogleCredential && (
+               <>
                <div>
   <label className="block text-slate-400 font-semibold mb-1">Password</label>
   <div className="relative">
@@ -4600,6 +4734,8 @@ const [authError, setAuthError] = useState('');
     </p>
   )}
 </div>
+</>
+)}
               </div>
 
               {/* ADMIN REGISTRATION: ORGANIZATION NAME */}
@@ -4655,13 +4791,44 @@ const [authError, setAuthError] = useState('');
               >
                 Create {authRole === 'ADMIN' ? 'Dispatcher Admin' : 'Driver'} Account
               </button>
+              {pendingGoogleCredential && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingGoogleCredential('');
+                    setAuthError('');
+                  }}
+                  className="w-full text-center text-xs font-semibold text-slate-400 hover:text-white"
+                >
+                  Use a different Google account
+                </button>
+              )}
             </form>
+          )}
+
+          {authTab === 'REGISTER' && !pendingGoogleCredential && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-3 text-[10px] font-semibold text-slate-500">
+                <span className="h-px flex-1 bg-slate-700" />
+                <span>or</span>
+                <span className="h-px flex-1 bg-slate-700" />
+              </div>
+              <GoogleSignInButton
+                clientId={GOOGLE_CLIENT_ID}
+                onCredential={handleGoogleSignIn}
+                text="signup_with"
+              />
+            </div>
           )}
 
           {!invitationToken && authTab === 'REGISTER' && (
             <button
               type="button"
-              onClick={() => { setAuthTab('LOGIN'); setAuthError(''); }}
+              onClick={() => {
+                setAuthTab('LOGIN');
+                setPendingGoogleCredential('');
+                setAuthError('');
+              }}
               className="w-full text-center text-xs font-semibold text-violet-700 hover:underline"
             >
               Already have an account? Log in

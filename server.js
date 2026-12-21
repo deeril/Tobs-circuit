@@ -51,6 +51,7 @@ import {
   verifyDeliveryCode
 } from './server/delivery-verification.js';
 import { sendTermiiSms } from './server/termii-sms.js';
+import { verifyGoogleCredential } from './server/google-auth.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
 import {
   createRealtimeEventBus,
@@ -2020,6 +2021,107 @@ app.post('/api/auth/login', rateLimit({ limit: 12 }), (request, response) => {
     });
   }
   return response.json({ user: issueSession(response, user, request.body.remember !== false) });
+});
+
+app.post('/api/auth/google', rateLimit({ limit: 12 }), async (request, response) => {
+  const intent = request.body?.intent;
+  if (!['LOGIN', 'REGISTER', 'PREPARE_REGISTER'].includes(intent)) {
+    return response.status(400).json({ error: 'Choose whether to log in or register with Google.' });
+  }
+
+  let identity;
+  try {
+    identity = await verifyGoogleCredential(
+      request.body?.credential,
+      process.env.GOOGLE_CLIENT_ID || ''
+    );
+  } catch (error) {
+    return response.status(Number.isInteger(error.status) ? error.status : 503)
+      .json({ error: error.message || 'Google sign-in could not be verified.' });
+  }
+
+  if (!validEmail(identity.email)) {
+    return response.status(401).json({ error: 'Google returned an invalid email address.' });
+  }
+
+  const email = identity.email.toLowerCase();
+  const existingUser = store.users.find(user => user.email?.toLowerCase() === email);
+  if (intent === 'LOGIN') {
+    if (!existingUser) {
+      return response.status(404).json({ error: 'No account exists for this Google email. Register first.' });
+    }
+    if (existingUser.role === 'DRIVER' && existingUser.status !== 'ACTIVE') {
+      return response.status(403).json({
+        error: existingUser.status === 'REJECTED'
+          ? 'This driver application was not approved. Contact DropLag support for help.'
+          : 'Your driver application is awaiting approval and verification.'
+      });
+    }
+    return response.json({
+      user: issueSession(response, existingUser, request.body.remember !== false)
+    });
+  }
+
+  if (existingUser) {
+    return response.status(409).json({ error: 'An account already exists for this Google email. Log in instead.' });
+  }
+
+  const role = request.body?.role;
+  if (!['ADMIN', 'DRIVER'].includes(role)) {
+    return response.status(400).json({ error: 'Choose Admin or Rider to register with Google.' });
+  }
+
+  const name = cleanText(identity.name, 100) || cleanText(email.split('@')[0], 100);
+  if (intent === 'PREPARE_REGISTER') {
+    return response.json({ profile: { name, email }, role });
+  }
+
+  const user = {
+    id: crypto.randomUUID(),
+    name,
+    email,
+    role,
+    status: 'ACTIVE',
+    createdAt: new Date().toISOString()
+  };
+
+  if (role === 'ADMIN') {
+    user.orgName = cleanText(request.body?.orgName, 120);
+    if (!user.orgName) {
+      return response.status(400).json({ error: 'Enter your organization or fleet name before registering.' });
+    }
+  } else {
+    const token = cleanText(request.body?.inviteToken, 128);
+    const invite = token ? store.invitations.find(item =>
+      item.token === token &&
+      item.status === 'PENDING' &&
+      (!item.email || item.email.toLowerCase() === email)
+    ) : null;
+    if (token && !invite) {
+      return response.status(400).json({ error: 'This application link is invalid or has already been used.' });
+    }
+    user.orgName = invite?.orgName || 'DropLag Driver Network';
+    if (invite?.ownerAdminId) user.ownerAdminId = invite.ownerAdminId;
+    user.verificationStatus = 'PROFILE_INCOMPLETE';
+    user.driverProfileComplete = false;
+    user.isAvailable = false;
+    user.isTracking = false;
+    user.routeStatus = 'IDLE';
+    if (invite) {
+      invite.status = 'REGISTERED';
+      invite.registeredAt = new Date().toISOString();
+    }
+  }
+
+  store.users.push(user);
+  const publicAccount = issueSession(response, user, request.body.remember !== false);
+  return response.status(201).json({
+    user: publicAccount,
+    ...(role === 'DRIVER' ? {
+      onboardingRequired: true,
+      message: 'Your account is ready. Complete your driver profile and agree to both onboarding documents to start receiving delivery offers.'
+    } : {})
+  });
 });
 
 app.get('/api/auth/session', (request, response) => {

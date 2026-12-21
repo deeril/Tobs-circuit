@@ -34,6 +34,7 @@ describe('server route registration', () => {
     assert.ok(routes.includes('POST /api/stops/:id/proof'));
     assert.ok(routes.includes('POST /api/stops/:id/history-rider'));
     assert.ok(routes.includes('POST /api/auth/register-driver'));
+    assert.ok(routes.includes('POST /api/auth/google'));
     assert.ok(routes.includes('GET /api/users/me/driver-application'));
     assert.ok(routes.includes('PUT /api/users/me/driver-application'));
     assert.ok(routes.includes('GET /api/users/me/payout'));
