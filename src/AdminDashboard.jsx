@@ -713,7 +713,7 @@ function OverviewSummary({ stops, activeDrivers, riderAvailability, onNavigate, 
       <p className="admin-overview-footnote">
         {riderAvailability.idle} idle and {riderAvailability.onActiveRide} on an active ride with
         {' '}remaining route capacity. {activeDrivers} {activeDrivers === 1 ? 'rider is' : 'riders are'}
-        {' '}sharing a recent location; distance, package limits, and cross-business consent are checked per offer.
+        {' '}sharing a recent location; distance and package limits are checked per offer. Cross-business consent applies to combined routes.
       </p>
     </section>
   );

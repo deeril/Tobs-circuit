@@ -12,8 +12,7 @@ import {
   MAX_ACTIVE_RIDER_DELIVERIES,
   MAX_PENDING_RIDER_OFFERS,
   riderCanAcceptDeliveryRoute,
-  riderCanCarryDeliveryRoute,
-  riderCanReceiveOfferFromBusiness
+  riderCanCarryDeliveryRoute
 } from '../server/dispatch-route-capacity.js';
 import { hasActiveRiderAssignment } from '../server/dispatch-assignments.js';
 
@@ -83,7 +82,7 @@ test('summarizes idle and active riders who can still receive offers', () => {
   });
 });
 
-test('requires rider and every business to opt in to cross-business dispatch', () => {
+test('requires rider and every business to opt in to combined cross-business batches', () => {
   const rider = { acceptsCrossBusinessBatches: true };
   const isBusinessOptedIn = businessId => businessId !== 'business-without-consent';
 
@@ -114,42 +113,17 @@ test('requires rider and every business to opt in to cross-business dispatch', (
   ), false);
 });
 
-test('allows active riders to receive offers while acceptance respects the ten-delivery limit', () => {
-  const rider = { acceptsCrossBusinessBatches: true };
-  const activeStops = [{ ownerAdminId: 'business-a' }];
-  const isBusinessOptedIn = businessId => businessId === 'business-a' || businessId === 'business-b';
-
-  assert.equal(riderCanReceiveOfferFromBusiness(
-    { ...rider, acceptsCrossBusinessBatches: false },
-    activeStops,
-    'business-a',
-    () => false
-  ), true);
-  assert.equal(riderCanReceiveOfferFromBusiness(
-    rider, activeStops, 'business-b', isBusinessOptedIn
-  ), true);
-  assert.equal(riderCanReceiveOfferFromBusiness(
-    { ...rider, acceptsCrossBusinessBatches: false }, activeStops, 'business-b', isBusinessOptedIn
-  ), false);
-  assert.equal(riderCanReceiveOfferFromBusiness(
-    rider,
-    activeStops,
-    'business-b',
-    businessId => businessId === 'business-a'
-  ), false);
+test('allows active riders to accept separate offers from different businesses within capacity', () => {
+  const rider = { acceptsCrossBusinessBatches: false };
+  const activeStops = [{ ownerAdminId: 'business-a', packages: 1 }];
   const atCapacityStops = Array.from({ length: MAX_ACTIVE_RIDER_DELIVERIES }, () => ({
-    ownerAdminId: 'business-a'
+    ownerAdminId: 'business-a',
+    packages: 1
   }));
-  assert.equal(riderCanReceiveOfferFromBusiness(
-    rider,
-    atCapacityStops,
-    'business-a',
-    () => false
-  ), true);
   assert.equal(riderCanCarryDeliveryRoute(rider, [{ packages: 1 }]), true);
   assert.equal(riderCanAcceptDeliveryRoute(
     rider,
-    Array.from({ length: 5 }, () => ({ packages: 1 })),
+    activeStops,
     [{ packages: 1 }]
   ), true);
   assert.equal(riderCanAcceptDeliveryRoute(rider, atCapacityStops, [{ packages: 1 }]), false);

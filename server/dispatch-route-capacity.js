@@ -94,15 +94,6 @@ export function hasCrossBusinessDispatchConsent(rider, businessIds, isBusinessOp
     && distinctBusinessIds.every(businessId => isBusinessOptedIn(businessId) === true);
 }
 
-export function riderCanReceiveOfferFromBusiness(rider, activeStops, businessId, isBusinessOptedIn) {
-  if (!Array.isArray(activeStops)) return false;
-  return hasCrossBusinessDispatchConsent(
-    rider,
-    [...activeStops.map(stop => stop.ownerAdminId), businessId],
-    isBusinessOptedIn
-  );
-}
-
 export function hasPendingOfferCapacity(pendingOfferCount) {
   return Number.isInteger(pendingOfferCount)
     && pendingOfferCount >= 0

@@ -551,9 +551,8 @@ describe('dispatch PostgreSQL integration', () => {
     assert.deepEqual(await visibleForBusiness(businessIds[2]), []);
   });
 
-  it('finds available riders already on eligible routes and enforces cross-business consent', { skip: !enabled }, async () => {
+  it('finds available riders already on eligible routes across businesses', { skip: !enabled }, async () => {
     const businessId = randomUUID();
-    const otherBusinessId = randomUUID();
     const riderIds = {
       public: randomUUID(),
       stale: randomUUID(),
@@ -612,45 +611,26 @@ describe('dispatch PostgreSQL integration', () => {
     `, [randomUUID(), assignedDeliveryId, riderIds.assigned, businessId]);
 
     const { rows } = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, businessId, 7
+      6.8, 3.8, 6.5244, 3.3792, true, true, 7
     ]);
     assert.deepEqual(new Set(rows.map(row => row.rider_id)), new Set([riderIds.public, riderIds.assigned]));
     assert.equal(rows[0].name, 'Unlinked public rider');
     assert.equal(rows[0].zone, 'Ikeja');
     assert.equal(rows.find(row => row.rider_id === riderIds.assigned).active_delivery_count, 1);
-    const withoutCrossBusinessConsent = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId, 7
-    ]);
-    assert.deepEqual(withoutCrossBusinessConsent.rows.map(row => row.rider_id), [riderIds.public]);
-    await pool.query(`
-      UPDATE rider_dispatch_profiles
-      SET accepts_cross_business_batches = TRUE
-      WHERE rider_id = $1
-    `, [riderIds.assigned]);
-    await pool.query(`
-      INSERT INTO dispatch_business_batch_preferences (business_id, allows_cross_business_batch)
-      VALUES ($1, TRUE), ($2, TRUE)
-      ON CONFLICT (business_id) DO UPDATE
-      SET allows_cross_business_batch = EXCLUDED.allows_cross_business_batch
-    `, [businessId, otherBusinessId]);
-    const withCrossBusinessConsent = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId, 7
-    ]);
-    assert.deepEqual(
-      new Set(withCrossBusinessConsent.rows.map(row => row.rider_id)),
-      new Set([riderIds.public, riderIds.assigned])
+    const activeMapRiders = await pool.query(AUTHORIZED_MAP_RIDERS_SQL, [businessId]);
+    assert.equal(
+      activeMapRiders.rows.find(row => row.rider_id === riderIds.assigned).is_available,
+      true
     );
-    await pool.query(`
-      UPDATE dispatch_business_batch_preferences
-      SET allows_cross_business_batch = FALSE
-      WHERE business_id = $1
-    `, [businessId]);
-    const withBusinessConsentDisabled = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.5244, 3.3792, true, true, otherBusinessId, 7
+    const marketplaceForAnotherBusiness = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
+      6.8, 3.8, 6.5244, 3.3792, true, true, 7
     ]);
-    assert.deepEqual(withBusinessConsentDisabled.rows.map(row => row.rider_id), [riderIds.public]);
+    assert.equal(
+      marketplaceForAnotherBusiness.rows.some(row => row.rider_id === riderIds.assigned),
+      true
+    );
     const outsideBothSearchPoints = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      6.8, 3.8, 6.9, 3.9, true, true, businessId, 7
+      6.8, 3.8, 6.9, 3.9, true, true, 7
     ]);
     assert.deepEqual(outsideBothSearchPoints.rows, []);
     await pool.query(
@@ -658,10 +638,10 @@ describe('dispatch PostgreSQL integration', () => {
       [riderIds.public]
     );
     const outsideFiveKilometres = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      0, 0, 6.5244, 3.3792, false, true, businessId, 5
+      0, 0, 6.5244, 3.3792, false, true, 5
     ]);
     const insideSevenKilometres = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
-      0, 0, 6.5244, 3.3792, false, true, businessId, 7
+      0, 0, 6.5244, 3.3792, false, true, 7
     ]);
     assert.equal(outsideFiveKilometres.rows.some(row => row.rider_id === riderIds.public), false);
     assert.equal(insideSevenKilometres.rows.some(row => row.rider_id === riderIds.public), true);

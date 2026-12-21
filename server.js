@@ -27,11 +27,9 @@ import {
 import { sequenceStopsByRoad } from './server/dispatch-route-sequencing.js';
 import {
   hasPendingOfferCapacity,
-  hasCrossBusinessDispatchConsent,
   isRiderOfferUnexpired,
   riderCanAcceptDeliveryRoute,
-  riderCanCarryDeliveryRoute,
-  riderCanReceiveOfferFromBusiness
+  riderCanCarryDeliveryRoute
 } from './server/dispatch-route-capacity.js';
 import { AUTHORIZED_MAP_RIDERS_SQL } from './server/dispatch-map-query.js';
 import { PUBLIC_MARKETPLACE_DRIVERS_SQL } from './server/dispatch-marketplace-query.js';
@@ -1043,31 +1041,12 @@ function getActiveStoreDeliveriesForRider(riderId) {
   );
 }
 
-function storeBusinessAllowsCrossBusinessDispatch(businessId) {
-  return store.users.some(user =>
-    user.id === businessId
-    && user.role === 'ADMIN'
-    && user.allowsCrossBusinessBatch === true
-  );
-}
-
 function riderCanAcceptStoreDeliveries(rider, incomingStops) {
   const activeStops = getActiveStoreDeliveriesForRider(rider.id);
-  if (!hasCrossBusinessDispatchConsent(
-    rider,
-    [...activeStops, ...incomingStops].map(stop => stop.ownerAdminId),
-    storeBusinessAllowsCrossBusinessDispatch
-  )) return false;
   return riderCanAcceptDeliveryRoute(rider, activeStops, incomingStops);
 }
 
 function riderCanReceiveStoreDeliveries(rider, incomingStops) {
-  const activeStops = getActiveStoreDeliveriesForRider(rider.id);
-  if (!hasCrossBusinessDispatchConsent(
-    rider,
-    [...activeStops, ...incomingStops].map(stop => stop.ownerAdminId),
-    storeBusinessAllowsCrossBusinessDispatch
-  )) return false;
   return riderCanCarryDeliveryRoute(rider, incomingStops);
 }
 
@@ -1306,15 +1285,6 @@ async function filterRelationalCandidatesByCapacity(
       AND delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED',
         'DELIVERY_FAILED', 'CANCELLED')
   `, [riderIds]);
-  const businessIds = [...new Set([
-    ...incomingDeliveries.map(delivery => delivery.business_id),
-    ...activeDeliveries.map(delivery => delivery.business_id)
-  ])];
-  const { rows: businessPreferences } = await client.query(`
-    SELECT business_id, allows_cross_business_batch
-    FROM dispatch_business_batch_preferences
-    WHERE business_id = ANY($1::text[])
-  `, [businessIds]);
   const pendingByRider = new Map();
   if (forOfferCreation) {
     const { rows: pendingOffers } = await client.query(`
@@ -1342,25 +1312,10 @@ async function filterRelationalCandidatesByCapacity(
     if (!activeByRider.has(delivery.rider_id)) activeByRider.set(delivery.rider_id, []);
     activeByRider.get(delivery.rider_id).push(delivery);
   }
-  const preferenceByBusiness = new Map(businessPreferences.map(preference => [
-    preference.business_id,
-    preference.allows_cross_business_batch === true
-  ]));
-  const incomingBusinesses = new Set(incomingDeliveries.map(delivery => delivery.business_id));
-
   return candidates.filter(candidate => {
     const profile = profilesByRider.get(candidate.rider_id);
     if (!profile || profile.is_active !== true || profile.is_available !== true) return false;
     const active = activeByRider.get(candidate.rider_id) || [];
-    const routeBusinesses = new Set([
-      ...incomingBusinesses,
-      ...active.map(delivery => delivery.business_id)
-    ]);
-    if (routeBusinesses.size > 1
-      && (profile.accepts_cross_business_batches !== true
-        || [...routeBusinesses].some(businessId => preferenceByBusiness.get(businessId) !== true))) {
-      return false;
-    }
     if (forOfferCreation) {
       return riderCanCarryDeliveryRoute(profile, incomingDeliveries)
         && hasPendingOfferCapacity(pendingByRider.get(candidate.rider_id) || 0);
@@ -3209,6 +3164,7 @@ app.get('/api/dispatch/map-riders', requireUser, requireAdmin, rateLimit({ windo
         const rider = store.users.find(user => user.id === row.rider_id && user.role === 'DRIVER');
         if (!rider || !validCoordinates(Number(row.lat), Number(row.lng))) continue;
         const locationUpdatedAt = new Date(row.location_updated_at).toISOString();
+        const locationIsFresh = now - new Date(locationUpdatedAt).getTime() < 90_000;
         visibleRiders.set(rider.id, {
           id: rider.id,
           name: rider.name,
@@ -3217,8 +3173,8 @@ app.get('/api/dispatch/map-riders', requireUser, requireAdmin, rateLimit({ windo
           lng: Number(row.lng),
           heading: Number.isFinite(rider.heading) ? rider.heading : null,
           locationUpdatedAt,
-          isTracking: now - new Date(locationUpdatedAt).getTime() < 90_000,
-          isAvailable: row.assigned !== true,
+          isTracking: locationIsFresh,
+          isAvailable: row.is_available === true && locationIsFresh,
           deliveryId: row.delivery_id,
           dispatchStatus: row.dispatch_status,
           assigned: row.assigned === true
@@ -3358,7 +3314,6 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
         pickup?.lng ?? 0,
         Boolean(businessOrigin),
         Boolean(pickup),
-        request.user.id,
         7
       ]);
       candidates = rows;
@@ -3368,17 +3323,10 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
     }
   } else {
     candidates = store.users.filter(driver => {
-      const activeStops = getActiveStoreDeliveriesForRider(driver.id);
       if (driver.role !== 'DRIVER' || driver.status !== 'ACTIVE'
         || driver.driverProfileComplete === false
         || driver.isAvailable !== true
-        || driver.isTracking !== true || !validCoordinates(driver.lat, driver.lng)
-        || !riderCanReceiveOfferFromBusiness(
-          driver,
-          activeStops,
-          request.user.id,
-          storeBusinessAllowsCrossBusinessDispatch
-        )) return false;
+        || driver.isTracking !== true || !validCoordinates(driver.lat, driver.lng)) return false;
       const updatedAt = new Date(driver.locationUpdatedAt || '').getTime();
       if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) return false;
       const distanceKm = Math.min(...searchPoints.map(point => distanceInKilometers(point, driver)));

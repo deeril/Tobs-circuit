@@ -4,6 +4,7 @@ export const AUTHORIZED_MAP_RIDERS_SQL = `
            delivery.status AS dispatch_status,
            offer.rider_id,
            offer.created_at AS visible_since,
+           profile.is_available,
            FALSE AS assigned
     FROM dispatch_offers AS offer
     JOIN dispatch_deliveries AS delivery
@@ -25,6 +26,7 @@ export const AUTHORIZED_MAP_RIDERS_SQL = `
            delivery.status AS dispatch_status,
            batch.rider_id,
            batch.created_at AS visible_since,
+           profile.is_available,
            FALSE AS assigned
     FROM delivery_batch_offers AS batch
     JOIN delivery_batch_offer_items AS item
@@ -53,6 +55,7 @@ export const AUTHORIZED_MAP_RIDERS_SQL = `
            delivery.status AS dispatch_status,
            assignment.rider_id,
            assignment.assigned_at AS visible_since,
+           profile.is_available,
            TRUE AS assigned
     FROM delivery_assignments AS assignment
     JOIN dispatch_deliveries AS delivery
@@ -75,6 +78,7 @@ export const AUTHORIZED_MAP_RIDERS_SQL = `
          visible.delivery_id,
          visible.dispatch_status,
          visible.rider_id,
+         visible.is_available,
          visible.assigned,
          location.latitude AS lat,
          location.longitude AS lng,
