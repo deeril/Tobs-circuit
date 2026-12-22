@@ -81,6 +81,38 @@ describe('server route registration', () => {
     }
   });
 
+  it('rejects unsupported business pickup radii', async () => {
+    const route = (app.router?.stack || []).find(layer =>
+      layer.route?.path === '/api/dispatch/business-preferences'
+        && layer.route.methods.patch
+    )?.route;
+    assert.ok(route);
+    const handler = route.stack[route.stack.length - 1].handle;
+    let statusCode = 200;
+    let result;
+
+    await handler(
+      {
+        body: { pickupRadiusKm: 4 },
+        dispatchSchemaReady: false,
+        user: { id: 'business', role: 'ADMIN' }
+      },
+      {
+        status(code) {
+          statusCode = code;
+          return this;
+        },
+        json(value) {
+          result = value;
+          return this;
+        }
+      }
+    );
+
+    assert.equal(statusCode, 400);
+    assert.match(result.error, /pickup radius must be 3, 5, 7, or 10 kilometres/i);
+  });
+
   it('accepts driver onboarding without a typed signature but requires both agreements', () => {
     const png = 'data:image/png;base64,iVBORw0KGgo=';
     const application = {

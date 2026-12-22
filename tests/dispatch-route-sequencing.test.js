@@ -185,11 +185,99 @@ test('duplicate destinations keep unique stop identities without requesting zero
   assert.equal(geometryRequests, 1);
 });
 
+test('sequences each new delivery pickup before its destination', async () => {
+  const result = await sequenceStopsByRoad({
+    origin: { lat: 0, lng: 0 },
+    stops: [{
+      id: 'far-destination',
+      pickupLat: 0,
+      pickupLng: 1,
+      lat: 0,
+      lng: 4
+    }],
+    routeMatrixProvider: async (sources, destinations) => sources.map(from =>
+      destinations.map(to => ({
+        mode: 'road',
+        distanceKm: Math.abs(from.lng - to.lng),
+        durationMinutes: Math.abs(from.lng - to.lng) * 2
+      }))
+    ),
+    routeProvider: async (from, to) => ({
+      mode: 'road',
+      distanceKm: Math.abs(from.lng - to.lng),
+      durationMinutes: Math.abs(from.lng - to.lng) * 2,
+      geometry: {
+        type: 'LineString',
+        coordinates: [[from.lng, from.lat], [to.lng, to.lat]]
+      }
+    })
+  });
+
+  assert.equal(result.ordered[0].leg.distanceKm, 4);
+  assert.deepEqual(result.ordered[0].leg.geometry.coordinates, [
+    [0, 0], [1, 0], [4, 0]
+  ]);
+});
+
+test('prioritizes delivery deadlines while preserving the rider’s in-progress delivery', async () => {
+  const now = Date.now();
+  const result = await sequenceStopsByRoad({
+    origin: { lat: 0, lng: 0 },
+    stops: [
+      {
+        id: 'in-progress',
+        pickupLat: 0,
+        pickupLng: 5,
+        lat: 0,
+        lng: 6,
+        dispatchStatus: 'HEADING_TO_DESTINATION',
+        routeSequence: 1,
+        deliveryDeadlineAt: new Date(now + 60 * 60_000).toISOString()
+      },
+      {
+        id: 'urgent',
+        pickupLat: 0,
+        pickupLng: 2,
+        lat: 0,
+        lng: 2,
+        deliveryDeadlineAt: new Date(now + 30 * 60_000).toISOString()
+      },
+      {
+        id: 'later',
+        pickupLat: 0,
+        pickupLng: 1,
+        lat: 0,
+        lng: 1,
+        deliveryDeadlineAt: new Date(now + 60 * 60_000).toISOString()
+      }
+    ],
+    routeMatrixProvider: async (sources, destinations) => sources.map(from =>
+      destinations.map(to => {
+        const distanceKm = Math.abs(from.lng - to.lng);
+        return { mode: 'road', distanceKm, durationMinutes: distanceKm * 2 };
+      })
+    ),
+    routeProvider: async (from, to) => ({
+      mode: 'road',
+      distanceKm: Math.abs(from.lng - to.lng),
+      durationMinutes: Math.abs(from.lng - to.lng) * 2,
+      geometry: {
+        type: 'LineString',
+        coordinates: [[from.lng, from.lat], [to.lng, to.lat]]
+      }
+    })
+  });
+
+  assert.deepEqual(result.ordered.map(entry => entry.stop.id), [
+    'in-progress', 'urgent', 'later'
+  ]);
+});
+
 test('missing coordinates and incomplete road responses fail without a straight-line ordering', async () => {
   const providers = roadProvider(() => 1);
   await assert.rejects(() => sequenceStopsByRoad({
     origin,
-    stops: [{ id: 'missing', lat: null, lng: null }],
+    stops: [{ id: 'missing', pickupLat: null, pickupLng: null, lat: null, lng: null }],
     ...providers
   }), /valid destination coordinates/);
   await assert.rejects(() => sequenceStopsByRoad({

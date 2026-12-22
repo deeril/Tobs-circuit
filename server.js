@@ -5,13 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createServer } from 'node:http';
-import nodemailer from 'nodemailer';
 import pg from 'pg';
 import { Server } from 'socket.io';
 import {
   cellsWithinRadius,
-  isWithinSearchCells,
-  RIDER_DISCOVERY_RADIUS_ROUNDS_KM
+  isWithinSearchCells
 } from './src/dispatch-geo.js';
 import {
   getRoadRoute,
@@ -25,6 +23,7 @@ import {
   resolveBusinessDriverConversation
 } from './server/business-driver-conversations.js';
 import { sequenceStopsByRoad } from './server/dispatch-route-sequencing.js';
+import { distanceToActiveRiderRouteKm } from './server/dispatch-route-proximity.js';
 import {
   hasPendingOfferCapacity,
   isRiderOfferUnexpired,
@@ -49,7 +48,7 @@ import {
   verifyDeliveryCode
 } from './server/delivery-verification.js';
 import { sendTermiiSms } from './server/termii-sms.js';
-import { sendTwilioSms, twilioStatusCallbackUrl, validateTwilioSignature } from './server/twilio-sms.js';
+import { sendTermiiEmail } from './server/termii-email.js';
 import { verifyGoogleCredential } from './server/google-auth.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
 import {
@@ -898,21 +897,49 @@ function termiiConfiguration() {
   };
 }
 
-function twilioSmsConfiguration() {
+function termiiEmailConfiguration(templateId) {
   return {
-    accountSid: process.env.TWILIO_ACCOUNT_SID || '',
-    authToken: process.env.TWILIO_AUTH_TOKEN || '',
-    from: process.env.TWILIO_PHONE_NUMBER || '',
-    messagingServiceSid: process.env.TWILIO_MESSAGING_SERVICE_SID || '',
-    statusCallbackUrl: twilioStatusCallbackUrl(process.env.APP_BASE_URL)
+    apiKey: process.env.TERMII_API_KEY || '',
+    baseUrl: process.env.TERMII_BASE_URL || '',
+    emailConfigurationId: process.env.TERMII_EMAIL_CONFIGURATION_ID || '',
+    templateId: templateId || ''
   };
 }
 
-async function sendRecipientSms(config, phone, message) {
-  if (config.accountSid && config.authToken && (config.from || config.messagingServiceSid)) {
-    return sendTwilioSms({ ...config, phone, message });
-  }
-  return sendTermiiSms({ ...termiiConfiguration(), phone, message });
+function termiiEmailConfigured(templateId) {
+  const configuration = termiiEmailConfiguration(templateId);
+  return Boolean(
+    configuration.apiKey &&
+    configuration.baseUrl &&
+    configuration.emailConfigurationId &&
+    configuration.templateId
+  );
+}
+
+async function sendTermiiAuthCodeEmail({ email, code, purpose, expiresInMinutes }) {
+  return sendTermiiEmail({
+    ...termiiEmailConfiguration(process.env.TERMII_AUTH_EMAIL_TEMPLATE_ID),
+    email,
+    subject: 'Your DropLag verification code',
+    variables: {
+      code,
+      purpose,
+      expiry_minutes: String(expiresInMinutes)
+    }
+  });
+}
+
+async function sendTermiiInvitationEmail({ email, organization, applicationUrl }) {
+  return sendTermiiEmail({
+    ...termiiEmailConfiguration(process.env.TERMII_INVITATION_EMAIL_TEMPLATE_ID),
+    email,
+    subject: `Apply to drive with ${organization}`,
+    variables: {
+      organization,
+      application_url: applicationUrl,
+      recipient_email: email
+    }
+  });
 }
 
 function deliveryStatusMessage(status) {
@@ -936,13 +963,9 @@ function deliveryStatusMessage(status) {
 async function sendDeliveryStatusUpdates(stops, status) {
   const message = deliveryStatusMessage(status);
   if (!message || stops.length === 0) return '';
-  const twilioConfig = twilioSmsConfiguration();
-  const termiiConfig = termiiConfiguration();
-  const providerConfigured = (
-    twilioConfig.accountSid && twilioConfig.authToken && (twilioConfig.from || twilioConfig.messagingServiceSid)
-  ) || (termiiConfig.apiKey && termiiConfig.baseUrl && termiiConfig.senderId);
-  if (!providerConfigured) {
-    return 'Recipient SMS was not sent because no SMS provider is fully configured.';
+  const config = termiiConfiguration();
+  if (!config.apiKey || !config.baseUrl || !config.senderId) {
+    return 'Recipient SMS was not sent because Termii is not fully configured.';
   }
   const failures = [];
   for (const stop of stops) {
@@ -952,7 +975,7 @@ async function sendDeliveryStatusUpdates(stops, status) {
       continue;
     }
     try {
-      await sendRecipientSms(twilioConfig, phone, message);
+      await sendTermiiSms({ ...config, phone, message });
     } catch (error) {
       console.error(`Termii could not send a ${status} update for delivery ${stop.id}:`, error.message);
       failures.push(stop.id);
@@ -1031,6 +1054,25 @@ function dispatchStatusFromStop(stop) {
 const TERMINAL_DELIVERY_STATUSES = new Set([
   'DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED'
 ]);
+const PICKUP_RADIUS_OPTIONS_KM = new Set([3, 5, 7, 10]);
+
+function normalizedPickupRadius(value, fallback = 7) {
+  const radius = Number(value);
+  return PICKUP_RADIUS_OPTIONS_KM.has(radius) ? radius : fallback;
+}
+
+async function getBusinessPickupRadiusKm(businessId, request) {
+  if (!request.dispatchSchemaReady) {
+    const business = store.users.find(user => user.id === businessId);
+    return normalizedPickupRadius(business?.pickupRadiusKm);
+  }
+  const { rows } = await databaseRequestClient.query(`
+    SELECT pickup_radius_km
+    FROM dispatch_business_batch_preferences
+    WHERE business_id = $1
+  `, [businessId]);
+  return normalizedPickupRadius(rows[0]?.pickup_radius_km);
+}
 
 function getActiveStoreDeliveriesForRider(riderId) {
   return store.stops.filter(stop =>
@@ -1259,8 +1301,7 @@ async function filterRelationalCandidatesByCapacity(
   const riderIds = [...new Set(candidates.map(candidate => candidate.rider_id))];
   const deliveryIds = [...new Set(incomingDeliveryIds)];
   const { rows: profiles } = await client.query(`
-    SELECT rider_id, is_active, is_available, max_package_count, max_package_weight_kg, max_package_size,
-           accepts_cross_business_batches
+    SELECT rider_id, is_active, is_available, max_package_count, max_package_weight_kg, max_package_size
     FROM rider_dispatch_profiles
     WHERE rider_id = ANY($1::text[])
   `, [riderIds]);
@@ -1338,7 +1379,6 @@ async function findRelationalCandidates(
   deliveryId,
   radiusKm,
   selectedRiderId = null,
-  businessOrigin = null,
   incomingDeliveryIds = [deliveryId]
 ) {
   const { rows } = await client.query(`
@@ -1347,27 +1387,28 @@ async function findRelationalCandidates(
       location.longitude AS rider_lng,
       delivery.pickup_lat,
       delivery.pickup_lng,
-      search_distance.distance_km
+      search_distance.distance_km,
+      EXISTS (
+        SELECT 1 FROM delivery_assignments AS active_assignment
+        JOIN dispatch_deliveries AS active_delivery
+          ON active_delivery.delivery_id = active_assignment.delivery_id
+         AND active_delivery.business_id = active_assignment.business_id
+        WHERE active_assignment.rider_id = profile.rider_id
+          AND active_assignment.status = 'ACTIVE'
+          AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED',
+            'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED')
+      ) AS has_active_route
     FROM dispatch_deliveries AS delivery
     JOIN rider_dispatch_profiles AS profile
       ON profile.is_active = TRUE AND profile.is_available = TRUE
     JOIN rider_current_locations AS location
       ON location.rider_id = profile.rider_id AND location.sharing_enabled = TRUE
     CROSS JOIN LATERAL (
-      SELECT LEAST(
-        6371 * 2 * ASIN(SQRT(
+      SELECT 6371 * 2 * ASIN(SQRT(
           POWER(SIN(RADIANS(location.latitude - delivery.pickup_lat) / 2), 2)
           + COS(RADIANS(delivery.pickup_lat)) * COS(RADIANS(location.latitude))
           * POWER(SIN(RADIANS(location.longitude - delivery.pickup_lng) / 2), 2)
-        )),
-        CASE WHEN $4::double precision IS NULL THEN 999999
-          ELSE 6371 * 2 * ASIN(SQRT(
-            POWER(SIN(RADIANS(location.latitude - $4::double precision) / 2), 2)
-            + COS(RADIANS($4::double precision)) * COS(RADIANS(location.latitude))
-            * POWER(SIN(RADIANS(location.longitude - $5::double precision) / 2), 2)
-          ))
-        END
-      ) AS distance_km
+        )) AS distance_km
     ) AS search_distance
     WHERE delivery.delivery_id = $1
       AND delivery.pickup_lat IS NOT NULL AND delivery.pickup_lng IS NOT NULL
@@ -1390,26 +1431,45 @@ async function findRelationalCandidates(
         WHERE active_assignment.delivery_id = delivery.delivery_id
           AND active_assignment.status = 'ACTIVE'
       )
-      AND search_distance.distance_km <= $2
+      AND (
+        search_distance.distance_km <= $2
+        OR EXISTS (
+          SELECT 1 FROM delivery_assignments AS active_assignment
+          JOIN dispatch_deliveries AS active_delivery
+            ON active_delivery.delivery_id = active_assignment.delivery_id
+           AND active_delivery.business_id = active_assignment.business_id
+          WHERE active_assignment.rider_id = profile.rider_id
+            AND active_assignment.status = 'ACTIVE'
+            AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED',
+              'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED')
+        )
+      )
     ORDER BY search_distance.distance_km, profile.rider_id
   `, [
     deliveryId,
     radiusKm,
-    selectedRiderId,
-    businessOrigin?.lat ?? null,
-    businessOrigin?.lng ?? null
+    selectedRiderId
   ]);
   if (!rows.length) return rows;
-  const searchPoints = [
-    { lat: Number(rows[0].pickup_lat), lng: Number(rows[0].pickup_lng) },
-    ...(businessOrigin ? [businessOrigin] : [])
-  ];
-  const cells = new Set(searchPoints.flatMap(point =>
-    [...cellsWithinRadius(point.lat, point.lng, radiusKm)]
-  ));
-  const nearbyRows = rows.filter(row =>
-    Number(row.distance_km) <= radiusKm
-    && isWithinSearchCells(cells, Number(row.rider_lat), Number(row.rider_lng))
+  const pickup = { lat: Number(rows[0].pickup_lat), lng: Number(rows[0].pickup_lng) };
+  const cells = new Set(cellsWithinRadius(pickup.lat, pickup.lng, radiusKm));
+  const nearbyRows = rows.flatMap(row => {
+    const directDistanceKm = Number(row.distance_km);
+    const routeDistanceKm = distanceToActiveRiderRouteKm({
+      pickup,
+      riderLocation: { lat: Number(row.rider_lat), lng: Number(row.rider_lng) },
+      activeStops: getActiveStoreDeliveriesForRider(row.rider_id)
+    });
+    const withinLocationRadius = directDistanceKm <= radiusKm
+      && isWithinSearchCells(cells, Number(row.rider_lat), Number(row.rider_lng));
+    if (!withinLocationRadius && routeDistanceKm > radiusKm) return [];
+    return [{
+      ...row,
+      distance_km: Math.min(directDistanceKm, routeDistanceKm),
+      route_distance_km: routeDistanceKm
+    }];
+  }).sort((left, right) =>
+    Number(left.distance_km) - Number(right.distance_km)
   );
   return filterRelationalCandidatesByCapacity(
     client,
@@ -1873,50 +1933,11 @@ function issueSession(response, user, remember = true, superAdminVerified = fals
   return publicUser(user);
 }
 
-function createTransport() {
-  const host = process.env.SMTP_HOST;
-  const user = process.env.SMTP_USER;
-  const password = process.env.SMTP_PASSWORD?.replace(/\s/g, '');
-  if (!host || !user || !password || !process.env.SMTP_FROM) {
-    throw new Error('SMTP is not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM on the server.');
-  }
-  const secure = process.env.SMTP_SECURE === 'true' || process.env.SMTP_PORT === '465';
-  return nodemailer.createTransport({
-    host,
-    port: Number(process.env.SMTP_PORT) || (secure ? 465 : 587),
-    secure,
-    auth: { user, pass: password }
-  });
-}
-
-function emailFailureMessage(error) {
-  if (error?.code === 'EAUTH' || error?.responseCode === 535) {
-    return 'The mail server rejected the SMTP credentials. Check the SMTP username, app password, and authorized sender in your hosting settings.';
-  }
-  if (['ECONNECTION', 'ETIMEDOUT', 'ESOCKET'].includes(error?.code)) {
-    return 'The app could not connect to the SMTP server. Check the SMTP host, port, and secure setting in your hosting settings.';
-  }
-  if (Number.isInteger(error?.responseCode) && error.responseCode >= 500) {
-    return 'The mail server rejected the message. Check the authorized sender address and SMTP settings in your hosting settings.';
-  }
-  return 'The email could not be sent. Check the SMTP settings in your hosting settings and try again.';
-}
-
-function logEmailFailure(context, error) {
+function logTermiiDeliveryFailure(context, error) {
   console.error(context, {
     code: typeof error?.code === 'string' ? error.code : 'UNKNOWN',
-    responseCode: Number.isInteger(error?.responseCode) ? error.responseCode : null
+    status: Number.isInteger(error?.status) ? error.status : null
   });
-}
-
-function escapeHtml(value) {
-  return value.replace(/[&<>"']/g, character => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  })[character]);
 }
 
 app.disable('x-powered-by');
@@ -1938,32 +1959,6 @@ app.use((request, response, next) => {
   }
   next();
 });
-app.post(
-  '/api/webhooks/twilio/sms-status',
-  express.urlencoded({ extended: false }),
-  (request, response) => {
-    const authToken = process.env.TWILIO_AUTH_TOKEN || '';
-    const callbackUrl = twilioStatusCallbackUrl(process.env.APP_BASE_URL);
-    if (authToken) {
-      const valid = validateTwilioSignature({
-        authToken,
-        signature: request.get('x-twilio-signature'),
-        url: callbackUrl,
-        params: request.body
-      });
-      if (!valid) return response.sendStatus(403);
-    }
-
-    const messageSid = typeof request.body?.MessageSid === 'string'
-      ? request.body.MessageSid
-      : 'unknown';
-    const status = typeof request.body?.MessageStatus === 'string'
-      ? request.body.MessageStatus
-      : 'unknown';
-    console.log(`Twilio SMS status: ${messageSid} ${status}`);
-    return response.sendStatus(204);
-  }
-);
 app.use('/api', (request, response, next) => {
   response.setHeader('Cache-Control', 'private, no-store');
   next();
@@ -2144,12 +2139,10 @@ app.post('/api/super-admin/login/request-code', rateLimit({ limit: 5 }), async (
     return response.status(401).json({ error: 'The owner email or password is incorrect.' });
   }
 
-  let transporter;
-  try {
-    transporter = createTransport();
-  } catch (error) {
-    logEmailFailure('Super Admin verification code could not be sent:', error);
-    return response.status(503).json({ error: 'Owner sign-in email is not configured. Contact the platform administrator.' });
+  if (!termiiEmailConfigured(process.env.TERMII_AUTH_EMAIL_TEMPLATE_ID)) {
+    return response.status(503).json({
+      error: 'Owner sign-in email is not configured in Termii. Contact the platform administrator.'
+    });
   }
 
   const code = crypto.randomInt(100_000, 1_000_000).toString();
@@ -2165,16 +2158,17 @@ app.post('/api/super-admin/login/request-code', rateLimit({ limit: 5 }), async (
   };
 
   try {
-    await transporter.sendMail({
-      from: process.env.SMTP_FROM,
-      to: superAdminEmail,
-      subject: 'Your DropLag Super Admin sign-in code',
-      text: `Your one-time Super Admin sign-in code is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
-      html: `<p>Your one-time Super Admin sign-in code is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>It expires in 10 minutes. If you did not request this code, you can ignore this email.</p>`
+    await sendTermiiAuthCodeEmail({
+      email: superAdminEmail,
+      code,
+      purpose: 'Super Admin sign-in',
+      expiresInMinutes: 10
     });
   } catch (error) {
-    logEmailFailure('Super Admin verification code could not be sent:', error);
-    return response.status(503).json({ error: emailFailureMessage(error) });
+    logTermiiDeliveryFailure('Super Admin verification code could not be sent through Termii:', error);
+    return response.status(503).json({
+      error: 'Owner sign-in email could not be sent. Check the Termii email configuration and template.'
+    });
   }
 
   store.superAdminChallenges = [
@@ -2521,15 +2515,14 @@ app.post('/api/auth/logout', (request, response) => {
 app.post('/api/auth/password-reset', rateLimit({ limit: 5 }), async (request, response) => {
   const email = cleanText(request.body.email, 254).toLowerCase();
   if (!validEmail(email)) return response.status(400).json({ error: 'Enter a valid account email address.' });
-  let transporter;
-  try {
-    transporter = createTransport();
-  } catch (error) {
-    logEmailFailure('Password reset email could not be sent:', error);
-    return response.status(503).json({ error: 'Password recovery email is not configured. Please contact your fleet administrator.' });
+  if (!termiiEmailConfigured(process.env.TERMII_AUTH_EMAIL_TEMPLATE_ID)) {
+    return response.status(503).json({
+      error: 'Password recovery email is not configured in Termii. Please contact your fleet administrator.'
+    });
   }
 
   const user = store.users.find(item => item.email === email);
+  let deliveryWarning = '';
   if (user) {
     const code = crypto.randomInt(10_000_000, 100_000_000).toString();
     const { passwordHash: codeHash, passwordSalt: codeSalt } = passwordHash(code);
@@ -2544,22 +2537,56 @@ app.post('/api/auth/password-reset', rateLimit({ limit: 5 }), async (request, re
       }
     ];
     writeStore();
-    try {
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM,
-        to: user.email,
-        subject: 'Your DropLag password reset code',
-        text: `Your password reset code is ${code}. Enter this one-time code in the password recovery form within 15 minutes. If you did not request a password reset, you can ignore this email.`,
-        html: `<p>Your password reset code is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">${code}</p><p>Enter this one-time code in the password recovery form within 15 minutes.</p><p>If you did not request a password reset, you can ignore this email.</p>`
+    const deliveryTasks = [
+      {
+        channel: 'email',
+        send: () => sendTermiiAuthCodeEmail({
+          email: user.email,
+          code,
+          purpose: 'password recovery',
+          expiresInMinutes: 15
+        })
+      }
+    ];
+    const phone = normalizeRecipientPhone(user.phone);
+    if (phone) {
+      deliveryTasks.push({
+        channel: 'SMS',
+        send: () => sendTermiiSms({
+          ...termiiConfiguration(),
+          phone,
+          message: `DropLag password recovery code: ${code}. Enter this one-time code within 15 minutes. If you did not request it, ignore this message.`
+        })
       });
-    } catch (error) {
+    }
+
+    const deliveryResults = await Promise.allSettled(deliveryTasks.map(task => task.send()));
+    let deliveredCount = 0;
+    deliveryResults.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        deliveredCount += 1;
+        return;
+      }
+      logTermiiDeliveryFailure(
+        `Password recovery code delivery failed through Termii ${deliveryTasks[index].channel}:`,
+        result.reason
+      );
+    });
+
+    if (deliveredCount === 0) {
       store.passwordResets = previousResets;
       writeStore();
-      logEmailFailure('Password reset email could not be sent:', error);
-      return response.status(503).json({ error: emailFailureMessage(error) });
+      return response.status(503).json({
+        error: 'Password recovery code could not be sent. Check the Termii email and SMS configuration.'
+      });
+    }
+    if (deliveredCount < deliveryTasks.length) {
+      deliveryWarning = 'Termii accepted the recovery code through one saved contact, but another delivery failed. Check both your email and SMS.';
     }
   }
-  return response.json({ message: 'If an account exists for that email, a recovery code has been sent. Check your inbox and spam folder.' });
+  return response.json({
+    message: deliveryWarning || 'If an account exists, a recovery code has been sent to its email and registered phone when available. Check both.'
+  });
 });
 
 app.post('/api/auth/password-reset/complete', rateLimit({ limit: 10 }), (request, response) => {
@@ -3268,7 +3295,7 @@ app.get('/api/dispatch/map-riders', requireUser, requireAdmin, rateLimit({ windo
         lng: rider.lng,
         locationUpdatedAt: rider.locationUpdatedAt,
         isTracking: now - updatedAt < 90_000,
-        isAvailable: false,
+        isAvailable: rider.isAvailable === true && now - updatedAt < 90_000,
         deliveryId: stop.id,
         dispatchStatus: stop.dispatchStatus,
         assigned: true
@@ -3303,6 +3330,13 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
     return response.status(400).json({ error: 'Set a business origin or delivery pickup before searching for drivers.' });
   }
   const searchPoints = [businessOrigin, pickup].filter(Boolean);
+  let pickupRadiusKm;
+  try {
+    pickupRadiusKm = await getBusinessPickupRadiusKm(request.user.id, request);
+  } catch (error) {
+    console.error('Could not load pickup radius for marketplace search:', error);
+    return response.status(503).json({ error: 'Rider search settings are temporarily unavailable.' });
+  }
   const now = Date.now();
   let candidates;
   if (request.dispatchSchemaReady) {
@@ -3312,9 +3346,9 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
         businessOrigin?.lng ?? 0,
         pickup?.lat ?? 0,
         pickup?.lng ?? 0,
-        Boolean(businessOrigin),
+        Boolean(businessOrigin && !pickup),
         Boolean(pickup),
-        7
+        pickupRadiusKm
       ]);
       candidates = rows;
     } catch (error) {
@@ -3329,8 +3363,14 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
         || driver.isTracking !== true || !validCoordinates(driver.lat, driver.lng)) return false;
       const updatedAt = new Date(driver.locationUpdatedAt || '').getTime();
       if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) return false;
-      const distanceKm = Math.min(...searchPoints.map(point => distanceInKilometers(point, driver)));
-      return distanceKm <= 7;
+      const targetPickup = pickup || businessOrigin;
+      const distanceKm = distanceInKilometers(targetPickup, driver);
+      const routeDistanceKm = distanceToActiveRiderRouteKm({
+        pickup: targetPickup,
+        riderLocation: { lat: driver.lat, lng: driver.lng },
+        activeStops: getActiveStoreDeliveriesForRider(driver.id)
+      });
+      return distanceKm <= pickupRadiusKm || routeDistanceKm <= pickupRadiusKm;
     }).map(driver => ({
       rider_id: driver.id,
       name: driver.name,
@@ -3345,9 +3385,18 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
       pending_offer_count: getPendingStoreOfferCount(driver.id)
     }));
   }
-  const safeDrivers = candidates
-    .filter(driver => Number(driver.distance_km) <= 7)
-    .map(driver => ({
+  const searchPickup = pickup || businessOrigin;
+  const safeDrivers = candidates.flatMap(driver => {
+    const activeStops = getActiveStoreDeliveriesForRider(driver.rider_id);
+    const routeDistanceKm = distanceToActiveRiderRouteKm({
+      pickup: searchPickup,
+      riderLocation: { lat: Number(driver.lat), lng: Number(driver.lng) },
+      activeStops
+    });
+    const directDistanceKm = Number(driver.distance_km);
+    if (directDistanceKm > pickupRadiusKm && routeDistanceKm > pickupRadiusKm) return [];
+    const distanceKm = Math.min(directDistanceKm, routeDistanceKm);
+    return [{
       id: driver.rider_id,
       name: driver.name || 'DropLag driver',
       vehicle: driver.vehicle || driver.vehicle_type || '',
@@ -3358,9 +3407,10 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
       lat: Number(driver.lat),
       lng: Number(driver.lng),
       locationUpdatedAt: new Date(driver.location_updated_at).toISOString(),
-      distanceKm: driver.distance_km === null ? null : Number(Number(driver.distance_km).toFixed(2)),
-      etaMinutes: driver.distance_km === null ? null : Math.max(1, Math.ceil(Number(driver.distance_km) / 20 * 60))
-    }));
+      distanceKm: Number(distanceKm.toFixed(2)),
+      etaMinutes: Math.max(1, Math.ceil(distanceKm / 20 * 60))
+    }];
+  });
   response.setHeader('Cache-Control', 'private, no-store');
   return response.json({ drivers: safeDrivers });
 });
@@ -3846,6 +3896,13 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
   if (request.body.riderId !== undefined && !selectedRiderId) {
     return response.status(400).json({ error: 'Select a valid available driver.' });
   }
+  let pickupRadiusKm;
+  try {
+    pickupRadiusKm = await getBusinessPickupRadiusKm(request.user.id, request);
+  } catch (error) {
+    console.error('Could not load pickup radius for rider discovery:', error);
+    return response.status(503).json({ error: 'Rider discovery settings are temporarily unavailable.' });
+  }
   if (request.dispatchSchemaReady) {
     try {
       const client = databaseRequestClient;
@@ -3897,18 +3954,14 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
 
       let radiusKm = 0;
       const discoveredRiders = new Map();
-      for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
-        const candidates = await findRelationalCandidates(
-          client,
-          stop.id,
-          radius,
-          selectedRiderId,
-          businessOrigin
-        );
-        for (const candidate of candidates) discoveredRiders.set(candidate.rider_id, candidate);
-        radiusKm = radius;
-        if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
-      }
+      const candidates = await findRelationalCandidates(
+        client,
+        stop.id,
+        pickupRadiusKm,
+        selectedRiderId
+      );
+      for (const candidate of candidates) discoveredRiders.set(candidate.rider_id, candidate);
+      radiusKm = pickupRadiusKm;
       const eligibleRiders = [...discoveredRiders.values()];
       if (!eligibleRiders.length) {
         await client.query('RELEASE SAVEPOINT dispatch_offer_create');
@@ -4008,41 +4061,36 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
     return response.json({ offerId: activeOffer.id, riderCount: activeOffer.riderIds.length, reused: true });
   }
 
-  const searchPoints = [
-    { lat: stop.pickupLat, lng: stop.pickupLng },
-    ...(businessOrigin ? [businessOrigin] : [])
-  ];
+  const pickup = { lat: stop.pickupLat, lng: stop.pickupLng };
+  const h3Cells = new Set(cellsWithinRadius(pickup.lat, pickup.lng, pickupRadiusKm));
   const discoveredRiders = new Map();
-  let radiusKm = 0;
-  for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
-    const h3Cells = new Set(searchPoints.flatMap(point =>
-      [...cellsWithinRadius(point.lat, point.lng, radius)]
-    ));
-    for (const rider of store.users) {
-      if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
-        || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
-        || rider.isAvailable !== true || !rider.isTracking
-        || !validCoordinates(rider.lat, rider.lng)
-        || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))) continue;
-      if (stop.requiredVehicleType
-        && String(rider.vehicleType || '').toUpperCase() !== stop.requiredVehicleType) continue;
-      if (!riderCanReceiveStoreDeliveries(rider, [stop])) continue;
-      const updatedAt = new Date(rider.locationUpdatedAt || '').getTime();
-      if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) continue;
-      if (!isWithinSearchCells(h3Cells, rider.lat, rider.lng)) continue;
-      const distanceKm = Math.min(...searchPoints.map(point => distanceInKilometers(
-        { lat: rider.lat, lng: rider.lng },
-        point
-      )));
-      if (distanceKm > radius) continue;
-      discoveredRiders.set(rider.id, {
-        rider,
-        distanceKm,
-        can_accept_now: riderCanAcceptStoreDeliveries(rider, [stop])
-      });
-    }
-    radiusKm = radius;
-    if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
+  const radiusKm = pickupRadiusKm;
+  for (const rider of store.users) {
+    if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
+      || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
+      || rider.isAvailable !== true || !rider.isTracking
+      || !validCoordinates(rider.lat, rider.lng)
+      || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))) continue;
+    if (stop.requiredVehicleType
+      && String(rider.vehicleType || '').toUpperCase() !== stop.requiredVehicleType) continue;
+    if (!riderCanReceiveStoreDeliveries(rider, [stop])) continue;
+    const updatedAt = new Date(rider.locationUpdatedAt || '').getTime();
+    if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) continue;
+    const riderLocation = { lat: rider.lat, lng: rider.lng };
+    const distanceKm = distanceInKilometers(riderLocation, pickup);
+    const routeDistanceKm = distanceToActiveRiderRouteKm({
+      pickup,
+      riderLocation,
+      activeStops: getActiveStoreDeliveriesForRider(rider.id)
+    });
+    const nearCurrentLocation = distanceKm <= pickupRadiusKm
+      && isWithinSearchCells(h3Cells, rider.lat, rider.lng);
+    if (!nearCurrentLocation && routeDistanceKm > pickupRadiusKm) continue;
+    discoveredRiders.set(rider.id, {
+      rider,
+      distanceKm: Math.min(distanceKm, routeDistanceKm),
+      can_accept_now: riderCanAcceptStoreDeliveries(rider, [stop])
+    });
   }
   const eligibleRiders = [...discoveredRiders.values()]
     .sort((left, right) => left.distanceKm - right.distanceKm);
@@ -4143,6 +4191,13 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
   if (request.body.riderId !== undefined && !selectedRiderId) {
     return response.status(400).json({ error: 'Select a valid available rider.' });
   }
+  let pickupRadiusKm;
+  try {
+    pickupRadiusKm = await getBusinessPickupRadiusKm(request.user.id, request);
+  } catch (error) {
+    console.error('Could not load pickup radius for route rider discovery:', error);
+    return response.status(503).json({ error: 'Rider discovery settings are temporarily unavailable.' });
+  }
   const rawBusinessOrigin = request.body.businessOrigin;
   let businessOrigin = null;
   if (rawBusinessOrigin !== undefined && rawBusinessOrigin !== null) {
@@ -4216,19 +4271,15 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
 
       let radiusKm = 0;
       const discoveredRiders = new Map();
-      for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
-        const candidates = await findRelationalCandidates(
-          client,
-          firstStop.id,
-          radius,
-          selectedRiderId,
-          businessOrigin,
-          stopIds
-        );
-        for (const candidate of candidates) discoveredRiders.set(candidate.rider_id, candidate);
-        radiusKm = radius;
-        if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
-      }
+      const candidates = await findRelationalCandidates(
+        client,
+        firstStop.id,
+        pickupRadiusKm,
+        selectedRiderId,
+        stopIds
+      );
+      for (const candidate of candidates) discoveredRiders.set(candidate.rider_id, candidate);
+      radiusKm = pickupRadiusKm;
       const eligibleRiders = [...discoveredRiders.values()];
       if (!eligibleRiders.length) {
         await client.query('RELEASE SAVEPOINT route_offer_create');
@@ -4341,40 +4392,36 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
     });
   }
 
-  const searchPoints = [
-    { lat: firstStop.pickupLat, lng: firstStop.pickupLng },
-    ...(businessOrigin ? [businessOrigin] : [])
-  ];
+  const pickup = { lat: firstStop.pickupLat, lng: firstStop.pickupLng };
+  const h3Cells = new Set(cellsWithinRadius(pickup.lat, pickup.lng, pickupRadiusKm));
   const discoveredRiders = new Map();
-  let radiusKm = 0;
-  for (const radius of RIDER_DISCOVERY_RADIUS_ROUNDS_KM) {
-    const h3Cells = new Set(searchPoints.flatMap(point =>
-      [...cellsWithinRadius(point.lat, point.lng, radius)]
-    ));
-    for (const rider of store.users) {
-      if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
-        || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
-        || rider.isAvailable !== true || !rider.isTracking
-        || !validCoordinates(rider.lat, rider.lng)
-        || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))
-        || (firstStop.requiredVehicleType
-          && String(rider.vehicleType || '').toUpperCase() !== firstStop.requiredVehicleType)
-        || !riderCanReceiveStoreDeliveries(rider, routeStops)) continue;
-      const locationUpdatedAt = new Date(rider.locationUpdatedAt || '').getTime();
-      if (!Number.isFinite(locationUpdatedAt) || now - locationUpdatedAt >= 90_000) continue;
-      if (!isWithinSearchCells(h3Cells, rider.lat, rider.lng)) continue;
-      const distanceKm = Math.min(...searchPoints.map(point =>
-        distanceInKilometers({ lat: rider.lat, lng: rider.lng }, point)
-      ));
-      if (distanceKm > radius) continue;
-      discoveredRiders.set(rider.id, {
-        rider,
-        distanceKm,
-        can_accept_now: riderCanAcceptStoreDeliveries(rider, routeStops)
-      });
-    }
-    radiusKm = radius;
-    if ([...discoveredRiders.values()].some(candidate => candidate.can_accept_now)) break;
+  const radiusKm = pickupRadiusKm;
+  for (const rider of store.users) {
+    if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
+      || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
+      || rider.isAvailable !== true || !rider.isTracking
+      || !validCoordinates(rider.lat, rider.lng)
+      || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))
+      || (firstStop.requiredVehicleType
+        && String(rider.vehicleType || '').toUpperCase() !== firstStop.requiredVehicleType)
+      || !riderCanReceiveStoreDeliveries(rider, routeStops)) continue;
+    const locationUpdatedAt = new Date(rider.locationUpdatedAt || '').getTime();
+    if (!Number.isFinite(locationUpdatedAt) || now - locationUpdatedAt >= 90_000) continue;
+    const riderLocation = { lat: rider.lat, lng: rider.lng };
+    const distanceKm = distanceInKilometers(riderLocation, pickup);
+    const routeDistanceKm = distanceToActiveRiderRouteKm({
+      pickup,
+      riderLocation,
+      activeStops: getActiveStoreDeliveriesForRider(rider.id)
+    });
+    const nearCurrentLocation = distanceKm <= pickupRadiusKm
+      && isWithinSearchCells(h3Cells, rider.lat, rider.lng);
+    if (!nearCurrentLocation && routeDistanceKm > pickupRadiusKm) continue;
+    discoveredRiders.set(rider.id, {
+      rider,
+      distanceKm: Math.min(distanceKm, routeDistanceKm),
+      can_accept_now: riderCanAcceptStoreDeliveries(rider, routeStops)
+    });
   }
   const eligibleRiders = [...discoveredRiders.values()]
     .sort((left, right) => left.distanceKm - right.distanceKm);
@@ -6488,15 +6535,21 @@ app.get('/api/dispatch/business-preferences', requireUser, requireAdmin, async (
   );
   if (!business) return response.status(404).json({ error: 'Business account not found.' });
   if (!request.dispatchSchemaReady) {
-    return response.json({ allowsCrossBusinessBatch: business.allowsCrossBusinessBatch === true });
+    return response.json({
+      allowsCrossBusinessBatch: business.allowsCrossBusinessBatch === true,
+      pickupRadiusKm: normalizedPickupRadius(business.pickupRadiusKm)
+    });
   }
   try {
     const { rows } = await databaseRequestClient.query(`
-      SELECT allows_cross_business_batch
+      SELECT allows_cross_business_batch, pickup_radius_km
       FROM dispatch_business_batch_preferences
       WHERE business_id = $1
     `, [request.user.id]);
-    return response.json({ allowsCrossBusinessBatch: rows[0]?.allows_cross_business_batch === true });
+    return response.json({
+      allowsCrossBusinessBatch: rows[0]?.allows_cross_business_batch === true,
+      pickupRadiusKm: normalizedPickupRadius(rows[0]?.pickup_radius_km)
+    });
   } catch (error) {
     console.error('Could not load business dispatch preferences:', error);
     return response.status(503).json({ error: 'Business dispatch preferences are temporarily unavailable.' });
@@ -6504,8 +6557,16 @@ app.get('/api/dispatch/business-preferences', requireUser, requireAdmin, async (
 });
 
 app.patch('/api/dispatch/business-preferences', requireUser, requireAdmin, async (request, response) => {
-  if (typeof request.body.allowsCrossBusinessBatch !== 'boolean') {
-    return response.status(400).json({ error: 'Cross-business batching consent must be explicitly enabled or disabled.' });
+  const hasConsent = Object.hasOwn(request.body, 'allowsCrossBusinessBatch');
+  const hasPickupRadius = Object.hasOwn(request.body, 'pickupRadiusKm');
+  if ((!hasConsent && !hasPickupRadius)
+    || (hasConsent && typeof request.body.allowsCrossBusinessBatch !== 'boolean')) {
+    return response.status(400).json({ error: 'Provide a valid dispatch preference to update.' });
+  }
+  if (hasPickupRadius
+    && (!Number.isInteger(request.body.pickupRadiusKm)
+      || !PICKUP_RADIUS_OPTIONS_KM.has(request.body.pickupRadiusKm))) {
+    return response.status(400).json({ error: 'Pickup radius must be 3, 5, 7, or 10 kilometres.' });
   }
   const business = store.users.find(user =>
     user.id === request.user.id && user.role === 'ADMIN'
@@ -6514,20 +6575,33 @@ app.patch('/api/dispatch/business-preferences', requireUser, requireAdmin, async
   if (request.dispatchSchemaReady) {
     try {
       await databaseRequestClient.query(`
-        INSERT INTO dispatch_business_batch_preferences (business_id, allows_cross_business_batch)
-        VALUES ($1, $2)
+        INSERT INTO dispatch_business_batch_preferences
+          (business_id, allows_cross_business_batch, pickup_radius_km)
+        VALUES ($1, COALESCE($2, FALSE), COALESCE($3, 7))
         ON CONFLICT (business_id)
-        DO UPDATE SET allows_cross_business_batch = EXCLUDED.allows_cross_business_batch,
+        DO UPDATE SET
+          allows_cross_business_batch = COALESCE($2,
+            dispatch_business_batch_preferences.allows_cross_business_batch),
+          pickup_radius_km = COALESCE($3,
+            dispatch_business_batch_preferences.pickup_radius_km),
           updated_at = NOW()
-      `, [request.user.id, request.body.allowsCrossBusinessBatch]);
+      `, [
+        request.user.id,
+        hasConsent ? request.body.allowsCrossBusinessBatch : null,
+        hasPickupRadius ? request.body.pickupRadiusKm : null
+      ]);
     } catch (error) {
       console.error('Could not update business dispatch preferences:', error);
       return response.status(503).json({ error: 'Business dispatch preferences could not be saved.' });
     }
   }
-  business.allowsCrossBusinessBatch = request.body.allowsCrossBusinessBatch;
+  if (hasConsent) business.allowsCrossBusinessBatch = request.body.allowsCrossBusinessBatch;
+  if (hasPickupRadius) business.pickupRadiusKm = request.body.pickupRadiusKm;
   writeStore();
-  return response.json({ allowsCrossBusinessBatch: request.body.allowsCrossBusinessBatch });
+  return response.json({
+    allowsCrossBusinessBatch: business.allowsCrossBusinessBatch === true,
+    pickupRadiusKm: normalizedPickupRadius(business.pickupRadiusKm)
+  });
 });
 
 app.patch('/api/users/me/location', requireUser, async (request, response) => {
@@ -6820,11 +6894,11 @@ app.post(
       }
 
       try {
-        await sendRecipientSms(
-          twilioSmsConfiguration(),
+        await sendTermiiSms({
+          ...termiiConfiguration(),
           phone,
-          `DropLag delivery verification code: ${code}. Share it only with your rider when they arrive.`
-        );
+          message: `DropLag delivery verification code: ${code}. Share it only with your rider when they arrive.`
+        });
         await markDeliveryCodeSent(client, stop.id, codeHash);
       } catch (error) {
         console.error(`Could not send the delivery verification SMS for ${stop.id}:`, error.message);
@@ -7180,24 +7254,19 @@ app.post('/api/invitations', requireUser, requireAdmin, rateLimit({ limit: 10 })
   let sent = false;
   let emailWarning = '';
   if (email) {
-    if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD || !process.env.SMTP_FROM) {
-      emailWarning = 'Email is not configured. Add the SMTP settings in Vercel; you can copy and share the application link meanwhile.';
+    if (!termiiEmailConfigured(process.env.TERMII_INVITATION_EMAIL_TEMPLATE_ID)) {
+      emailWarning = 'Termii invitation email is not configured. Add the Termii email configuration and invitation template; you can copy and share the application link meanwhile.';
     } else {
       try {
-        const transporter = createTransport();
-        const organization = escapeHtml(request.user.orgName);
-        const safeApplicationUrl = escapeHtml(applicationUrl);
-        await transporter.sendMail({
-          from: process.env.SMTP_FROM,
-          to: email,
-          subject: `Apply to drive with ${request.user.orgName}`,
-          text: `You have been invited to apply as a driver with ${request.user.orgName}.\n\nComplete your application using this personal link:\n${applicationUrl}\n\nThis link is intended for ${email}.`,
-          html: `<p>You have been invited to apply as a driver with <strong>${organization}</strong>.</p><p><a href="${safeApplicationUrl}">Open your driver application</a></p><p>This personal link is intended for ${escapeHtml(email)}.</p>`
+        await sendTermiiInvitationEmail({
+          email,
+          organization: request.user.orgName,
+          applicationUrl
         });
         sent = true;
       } catch (error) {
-        logEmailFailure('Invitation email could not be sent:', error);
-        emailWarning = `${emailFailureMessage(error)} The application link was created; copy and share it as a backup.`;
+        logTermiiDeliveryFailure('Driver invitation email could not be sent through Termii:', error);
+        emailWarning = 'Termii could not send the invitation email. Check the Termii email configuration and invitation template; copy and share the application link as a backup.';
       }
     }
   }

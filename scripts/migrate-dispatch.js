@@ -94,6 +94,12 @@ export const migrations = [
     tables: [],
     columns: [],
     verifySchema: false
+  },
+  {
+    id: '20261222_01',
+    file: '20261222_01_configurable_pickup_radius.sql',
+    tables: [],
+    columns: [['dispatch_business_batch_preferences', 'pickup_radius_km']]
   }
 ];
 

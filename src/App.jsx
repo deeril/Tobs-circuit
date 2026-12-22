@@ -80,7 +80,7 @@ const EMPTY_DRIVER_APPLICATION = {
   termsAccepted: false
 };
 
-const DRIVER_DATA_NOTICE_TEXT = 'We collect your identity and contact details, photographs, vehicle information, next-of-kin details, agreement acceptance records, bank account details, and—only when you enable it—live location. These details are used for onboarding, identity and safety checks, emergency contact, delivery matching, operations, and payouts. Private identity, family, photo, and payout details are encrypted and are not included in the business-facing driver profile. Businesses can see your limited dispatch profile and live location while you are sharing location and eligible for nearby offers within 7 km of a business origin or delivery pickup. Your profile and payout details are accessible to you and authorized platform personnel for operational and payout purposes. Location sharing can be stopped from your dashboard; doing so removes you from live nearby discovery.';
+const DRIVER_DATA_NOTICE_TEXT = 'We collect your identity and contact details, photographs, vehicle information, next-of-kin details, agreement acceptance records, bank account details, and—only when you enable it—live location. These details are used for onboarding, identity and safety checks, emergency contact, delivery matching, operations, and payouts. Private identity, family, photo, and payout details are encrypted and are not included in the business-facing driver profile. Businesses can see your limited dispatch profile and live location while you are sharing location and eligible for nearby offers within their configured pickup radius or near your active delivery route. Your profile and payout details are accessible to you and authorized platform personnel for operational and payout purposes. Location sharing can be stopped from your dashboard; doing so removes you from live nearby discovery.';
 
 function VehicleTypeIcon({ vehicleType, className, style }) {
   const accent = style?.color || '#2866df';
@@ -1152,8 +1152,11 @@ const [authError, setAuthError] = useState('');
     if (currentUser?.role !== 'ADMIN' || isPreviewSession) return undefined;
     let cancelled = false;
     apiRequest('/api/dispatch/business-preferences')
-      .then(({ allowsCrossBusinessBatch }) => {
-        if (!cancelled) setBusinessBatchConsent(allowsCrossBusinessBatch === true);
+      .then(({ allowsCrossBusinessBatch, pickupRadiusKm }) => {
+        if (!cancelled) {
+          setBusinessBatchConsent(allowsCrossBusinessBatch === true);
+          setPickupRadiusKm([3, 5, 7, 10].includes(pickupRadiusKm) ? pickupRadiusKm : 7);
+        }
       })
       .catch(error => {
         console.error('Could not load cross-business batching consent:', error);
@@ -1526,6 +1529,7 @@ const [authError, setAuthError] = useState('');
     }
   };
   const [businessBatchConsent, setBusinessBatchConsent] = useState(false);
+  const [pickupRadiusKm, setPickupRadiusKm] = useState(7);
   const [dispatchProfileSaving, setDispatchProfileSaving] = useState(false);
   const [dispatchProfileError, setDispatchProfileError] = useState('');
   const [dispatchProfileForm, setDispatchProfileForm] = useState({
@@ -1605,6 +1609,7 @@ const [authError, setAuthError] = useState('');
     ? { lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }
     : null;
   const marketplaceQuery = new URLSearchParams();
+  marketplaceQuery.set('pickupRadiusKm', String(pickupRadiusKm));
   if (marketplaceBusinessOrigin) {
     marketplaceQuery.set('businessLat', String(marketplaceBusinessOrigin.lat));
     marketplaceQuery.set('businessLng', String(marketplaceBusinessOrigin.lng));
@@ -1697,11 +1702,11 @@ const [authError, setAuthError] = useState('');
     const pickup = Number.isFinite(newStopForm.pickupLat) && Number.isFinite(newStopForm.pickupLng)
       ? { lat: newStopForm.pickupLat, lng: newStopForm.pickupLng }
       : routeOriginCoordinates[currentUser?.id];
-    const businessOrigin = routeOriginCoordinates[currentUser?.id];
-    const searchPoints = [businessOrigin, pickup].filter(point =>
+    const searchPoints = [pickup].filter(point =>
       Number.isFinite(point?.lat) && Number.isFinite(point?.lng)
     );
     if (!searchPoints.length) return [];
+    const marketplaceCandidateIds = new Set(marketplaceDrivers.map(rider => rider.id));
     const unavailableStatuses = new Set([
       'DELIVERED', 'COMPLETED', 'FAILED', 'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED'
     ]);
@@ -1745,9 +1750,10 @@ const [authError, setAuthError] = useState('');
           && Number.isFinite(current.lng);
         const vehicleTypeMatches = !newStopForm.requiredVehicleType
           || String(current.vehicleType || current.vehicle_type || '').toUpperCase() === newStopForm.requiredVehicleType;
-        const withinSearchRadius = searchPoints.some(point =>
-          calcHaversineDistance(point.lat, point.lng, current.lat, current.lng) <= 7
-        );
+        const withinSearchRadius = marketplaceCandidateIds.has(current.id)
+          || searchPoints.some(point =>
+            calcHaversineDistance(point.lat, point.lng, current.lat, current.lng) <= pickupRadiusKm
+          );
         return (current.status === 'ACTIVE' || current.status === undefined)
           && current.isAvailable === true
           && locationIsFresh
@@ -1759,9 +1765,12 @@ const [authError, setAuthError] = useState('');
         const current = mapRidersById.has(driver.id)
           ? { ...driver, ...mapRidersById.get(driver.id) }
           : driver;
-        const distanceKm = Math.min(...searchPoints.map(point =>
-          calcHaversineDistance(point.lat, point.lng, current.lat, current.lng)
-        ));
+        const distanceKm = marketplaceCandidateIds.has(current.id)
+          && Number.isFinite(current.distanceKm)
+          ? current.distanceKm
+          : Math.min(...searchPoints.map(point =>
+            calcHaversineDistance(point.lat, point.lng, current.lat, current.lng)
+          ));
         return {
           ...current,
           status: driver.status,
@@ -1777,7 +1786,7 @@ const [authError, setAuthError] = useState('');
       .sort((left, right) => left.distanceKm - right.distanceKm);
   }, [
     clockNow, currentUser?.id, dispatchMapRiders, driversList, marketplaceDrivers, newStopForm.pickupLat,
-    newStopForm.pickupLng, newStopForm.requiredVehicleType, routeOriginCoordinates, stops
+    newStopForm.pickupLng, newStopForm.requiredVehicleType, pickupRadiusKm, routeOriginCoordinates, stops
   ]);
   const bookingRiders = useMemo(() => {
     const ridersById = new Map(driversList.map(driver => [driver.id, driver]));
@@ -2403,7 +2412,7 @@ const [authError, setAuthError] = useState('');
     event.preventDefault();
     setPasswordHelpMessage('');
     if (IS_GITHUB_PAGES_DEMO || isPreviewSession) {
-      setPasswordHelpMessage('Password recovery needs the live account service. Deploy and connect the API to enable recovery-code emails.');
+      setPasswordHelpMessage('Password recovery needs the live account service. Deploy and configure Termii to send recovery codes by email and SMS.');
       return;
     }
     try {
@@ -2808,6 +2817,24 @@ const [authError, setAuthError] = useState('');
       console.error('Could not update cross-business batching consent:', error);
       setBusinessBatchConsent(!enabled);
       setDeliveryOfferError(`Cross-business batching preference was not saved: ${error.message}`);
+    }
+  };
+
+  const updatePickupRadius = async radiusKm => {
+    const previousRadiusKm = pickupRadiusKm;
+    setPickupRadiusKm(radiusKm);
+    try {
+      const result = await apiRequest('/api/dispatch/business-preferences', {
+        method: 'PATCH',
+        body: JSON.stringify({ pickupRadiusKm: radiusKm })
+      });
+      setPickupRadiusKm([3, 5, 7, 10].includes(result.pickupRadiusKm)
+        ? result.pickupRadiusKm
+        : previousRadiusKm);
+    } catch (error) {
+      console.error('Could not update pickup radius:', error);
+      setPickupRadiusKm(previousRadiusKm);
+      setDeliveryOfferError(`Pickup radius was not saved: ${error.message}`);
     }
   };
 
@@ -4479,6 +4506,9 @@ const [authError, setAuthError] = useState('');
                         placeholder="you@company.com"
                         className="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-slate-200 focus:border-violet-500 focus:outline-none"
                       />
+                      <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+                        The same recovery code is sent to this email and the phone saved on your account, if available.
+                      </p>
                     </div>
                   )}
 
@@ -5438,6 +5468,19 @@ const [authError, setAuthError] = useState('');
               <>
               <details className="admin-advanced-route-settings">
                 <summary>{businessBatchConsent ? 'Cross-business batches enabled' : 'Route settings'}</summary>
+                <label className="mt-2 block rounded-xl border border-slate-700 bg-slate-900 p-2.5 text-[9px] text-slate-200">
+                  <span className="mb-1.5 block">Courier pickup radius</span>
+                  <select
+                    value={pickupRadiusKm}
+                    onChange={event => updatePickupRadius(Number(event.target.value))}
+                    disabled={isPreviewSession}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
+                  >
+                    {[3, 5, 7, 10].map(radius => (
+                      <option key={radius} value={radius}>{radius} km</option>
+                    ))}
+                  </select>
+                </label>
                 <label className="flex items-start gap-2 rounded-xl border border-sky-500/30 bg-sky-950/30 p-2.5 text-[9px] text-sky-100">
                   <input
                     type="checkbox"

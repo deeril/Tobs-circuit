@@ -87,6 +87,37 @@ test('delivery optimizer groups at most three nearby orders and honors road-rout
   assert.equal(result.route.legs.length, 6);
 });
 
+test('delivery optimizer does not reject a nearby pickup because the destination differs', async () => {
+  const anchor = {
+    deliveryId: 'anchor',
+    businessId: 'business-a',
+    pickup: { lat: 6.5, lng: 3.3 },
+    destination: { lat: 6.51, lng: 3.31 },
+    packageCount: 1,
+    packageWeightKg: 1,
+    packageSize: 'SMALL',
+    deadlineAt: new Date(Date.now() + 60 * 60_000).toISOString()
+  };
+  const candidate = {
+    ...anchor,
+    deliveryId: 'different-destination',
+    pickup: { lat: 6.501, lng: 3.301 },
+    destination: { lat: -20, lng: 120 }
+  };
+  const result = await optimizeDeliveryBatch({
+    anchor,
+    candidates: [candidate],
+    rider: {
+      maxPackageCount: 3,
+      maxPackageWeightKg: 5,
+      maxPackageSize: 'MEDIUM',
+      location: { lat: 6.499, lng: 3.299 }
+    },
+    routeProvider: async () => ({ mode: 'road', distanceKm: 1, durationMinutes: 1 })
+  });
+  assert.equal(result.deliveries.length, 2);
+});
+
 test('delivery optimizer fails closed for unknown capacity, deadline, cross-business consent, or non-road routing', async () => {
   const anchor = {
     deliveryId: 'anchor',

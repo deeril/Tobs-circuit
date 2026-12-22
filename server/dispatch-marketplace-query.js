@@ -64,6 +64,9 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
   ) AS search_distance
   WHERE profile.is_active = TRUE AND profile.is_available = TRUE
     AND ($5::boolean = TRUE OR $6::boolean = TRUE)
-    AND search_distance.distance_km <= $7
+    AND (
+      search_distance.distance_km <= $7
+      OR active_route.active_delivery_count > 0
+    )
   ORDER BY search_distance.distance_km, profile.rider_id
 `;

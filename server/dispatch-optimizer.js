@@ -1,6 +1,5 @@
 const MAX_BATCH_SIZE = 3;
-const MAX_PICKUP_DISTANCE_KM = 3;
-const MAX_DESTINATION_DISTANCE_KM = 5;
+const PICKUP_RADIUS_OPTIONS_KM = new Set([3, 5, 7, 10]);
 
 function coordinates(point) {
   return Number.isFinite(point?.lat) && point.lat >= -90 && point.lat <= 90
@@ -60,10 +59,9 @@ function crossBusinessConsent(deliveries, rider) {
     && deliveries.every(delivery => delivery.businessAllowsCrossBusinessBatch === true);
 }
 
-function candidateIsCompatible(anchor, candidate) {
+function candidateIsCompatible(anchor, candidate, pickupRadiusKm) {
   return candidate.deliveryId !== anchor.deliveryId
-    && greatCircleDistanceKm(anchor.pickup, candidate.pickup) <= MAX_PICKUP_DISTANCE_KM
-    && greatCircleDistanceKm(anchor.destination, candidate.destination) <= MAX_DESTINATION_DISTANCE_KM
+    && greatCircleDistanceKm(anchor.pickup, candidate.pickup) <= pickupRadiusKm
     && (!anchor.zoneId || !candidate.zoneId
       || String(anchor.zoneId).toLowerCase() === String(candidate.zoneId).toLowerCase())
     && (!anchor.requiredVehicleType || !candidate.requiredVehicleType
@@ -102,10 +100,14 @@ export async function optimizeDeliveryBatch({
   rider,
   routeProvider,
   now = Date.now(),
-  allowBatching = true
+  allowBatching = true,
+  pickupRadiusKm = 7
 }) {
   if (!anchor?.deliveryId || !coordinates(anchor.pickup) || !coordinates(anchor.destination)) {
     throw new TypeError('An anchor delivery with valid pickup and destination coordinates is required.');
+  }
+  if (!PICKUP_RADIUS_OPTIONS_KM.has(pickupRadiusKm)) {
+    throw new TypeError('A supported pickup radius is required to optimize a delivery batch.');
   }
   if (!Array.isArray(candidates) || candidates.length === 0 || !allowBatching) {
     return { deliveries: [anchor], sequence: [anchor.deliveryId], route: null, reason: 'batching_disabled' };
@@ -115,7 +117,7 @@ export async function optimizeDeliveryBatch({
   }
   const options = [anchor, ...candidates]
     .filter(candidate => candidate && candidate.deliveryId !== anchor.deliveryId)
-    .filter(candidate => candidateIsCompatible(anchor, candidate))
+    .filter(candidate => candidateIsCompatible(anchor, candidate, pickupRadiusKm))
     .filter(candidate => [anchor, candidate].every(delivery =>
       !delivery.requiredVehicleType
       || String(delivery.requiredVehicleType).toLowerCase()
