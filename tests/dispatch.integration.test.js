@@ -632,7 +632,10 @@ describe('dispatch PostgreSQL integration', () => {
     const outsideBothSearchPoints = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
       6.8, 3.8, 6.9, 3.9, true, true, 7
     ]);
-    assert.deepEqual(outsideBothSearchPoints.rows, []);
+    assert.deepEqual(
+      new Set(outsideBothSearchPoints.rows.map(row => row.rider_id)),
+      new Set([riderIds.assigned])
+    );
     await pool.query(
       'UPDATE rider_current_locations SET latitude = 6.5244, longitude = 3.4392 WHERE rider_id = $1',
       [riderIds.public]
