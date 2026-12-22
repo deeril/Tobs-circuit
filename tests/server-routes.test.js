@@ -5,6 +5,7 @@ import {
   resolveBusinessDriverConversation
 } from '../server/business-driver-conversations.js';
 import { getHistoricalRiderLinkError } from '../server/historical-rider-link.js';
+import { readFileSync } from 'node:fs';
 
 process.env.VERCEL ||= '1';
 const {
@@ -16,6 +17,11 @@ const {
 } = await import('../server.js');
 
 describe('server route registration', () => {
+  it('does not include outbound SMS sends in server flows', () => {
+    const serverSource = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(serverSource, /sendTermiiSms|sendDeliveryStatusUpdates|smsSent:\s*true/);
+  });
+
   it('registers the super admin driver verification endpoint', () => {
     const routes = [];
     const stack = app.router?.stack || [];

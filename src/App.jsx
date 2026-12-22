@@ -2412,7 +2412,7 @@ const [authError, setAuthError] = useState('');
     event.preventDefault();
     setPasswordHelpMessage('');
     if (IS_GITHUB_PAGES_DEMO || isPreviewSession) {
-      setPasswordHelpMessage('Password recovery needs the live account service. Deploy and configure Termii to send recovery codes by email and SMS.');
+      setPasswordHelpMessage('Password recovery needs the live account service. Deploy and configure Termii to send recovery codes by email.');
       return;
     }
     try {
@@ -4507,7 +4507,7 @@ const [authError, setAuthError] = useState('');
                         className="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-slate-200 focus:border-violet-500 focus:outline-none"
                       />
                       <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
-                        The same recovery code is sent to this email and the phone saved on your account, if available.
+                        The recovery code is sent to this email.
                       </p>
                     </div>
                   )}

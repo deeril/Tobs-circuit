@@ -47,7 +47,6 @@ import {
   persistDeliveryCode,
   verifyDeliveryCode
 } from './server/delivery-verification.js';
-import { sendTermiiSms } from './server/termii-sms.js';
 import { sendTermiiEmail } from './server/termii-email.js';
 import { verifyGoogleCredential } from './server/google-auth.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
@@ -889,14 +888,6 @@ function deliveryVerificationSecret() {
   return 'local-delivery-verification-secret';
 }
 
-function termiiConfiguration() {
-  return {
-    apiKey: process.env.TERMII_API_KEY || '',
-    baseUrl: process.env.TERMII_BASE_URL || '',
-    senderId: process.env.TERMII_SENDER_ID || ''
-  };
-}
-
 function termiiEmailConfiguration(templateId) {
   return {
     apiKey: process.env.TERMII_API_KEY || '',
@@ -940,50 +931,6 @@ async function sendTermiiInvitationEmail({ email, organization, applicationUrl }
       recipient_email: email
     }
   });
-}
-
-function deliveryStatusMessage(status) {
-  switch (String(status || '').toUpperCase()) {
-    case 'RIDER_ACCEPTED':
-      return 'DropLag update: A rider has accepted your delivery. You will receive another update when it is on the way.';
-    case 'HEADING_TO_PICKUP':
-      return 'DropLag update: Your rider is on the way to collect your delivery.';
-    case 'HEADING_TO_DESTINATION':
-      return 'DropLag update: Your delivery has been picked up and is on the way to you.';
-    case 'DELIVERED':
-      return 'DropLag update: Your delivery has been completed. Thank you for using DropLag.';
-    case 'FAILED':
-    case 'CANCELLED':
-      return 'DropLag update: There has been a change to your delivery. Please contact the sender for assistance.';
-    default:
-      return '';
-  }
-}
-
-async function sendDeliveryStatusUpdates(stops, status) {
-  const message = deliveryStatusMessage(status);
-  if (!message || stops.length === 0) return '';
-  const config = termiiConfiguration();
-  if (!config.apiKey || !config.baseUrl || !config.senderId) {
-    return 'Recipient SMS was not sent because Termii is not fully configured.';
-  }
-  const failures = [];
-  for (const stop of stops) {
-    const phone = normalizeRecipientPhone(stop.receiverPhone);
-    if (!phone) {
-      failures.push(stop.id);
-      continue;
-    }
-    try {
-      await sendTermiiSms({ ...config, phone, message });
-    } catch (error) {
-      console.error(`Termii could not send a ${status} update for delivery ${stop.id}:`, error.message);
-      failures.push(stop.id);
-    }
-  }
-  return failures.length
-    ? `Recipient SMS could not be sent for ${failures.length} delivery status update${failures.length === 1 ? '' : 's'}.`
-    : '';
 }
 
 function validCoordinates(lat, lng) {
@@ -2522,7 +2469,6 @@ app.post('/api/auth/password-reset', rateLimit({ limit: 5 }), async (request, re
   }
 
   const user = store.users.find(item => item.email === email);
-  let deliveryWarning = '';
   if (user) {
     const code = crypto.randomInt(10_000_000, 100_000_000).toString();
     const { passwordHash: codeHash, passwordSalt: codeSalt } = passwordHash(code);
@@ -2537,55 +2483,24 @@ app.post('/api/auth/password-reset', rateLimit({ limit: 5 }), async (request, re
       }
     ];
     writeStore();
-    const deliveryTasks = [
-      {
-        channel: 'email',
-        send: () => sendTermiiAuthCodeEmail({
-          email: user.email,
-          code,
-          purpose: 'password recovery',
-          expiresInMinutes: 15
-        })
-      }
-    ];
-    const phone = normalizeRecipientPhone(user.phone);
-    if (phone) {
-      deliveryTasks.push({
-        channel: 'SMS',
-        send: () => sendTermiiSms({
-          ...termiiConfiguration(),
-          phone,
-          message: `DropLag password recovery code: ${code}. Enter this one-time code within 15 minutes. If you did not request it, ignore this message.`
-        })
+    try {
+      await sendTermiiAuthCodeEmail({
+        email: user.email,
+        code,
+        purpose: 'password recovery',
+        expiresInMinutes: 15
       });
-    }
-
-    const deliveryResults = await Promise.allSettled(deliveryTasks.map(task => task.send()));
-    let deliveredCount = 0;
-    deliveryResults.forEach((result, index) => {
-      if (result.status === 'fulfilled') {
-        deliveredCount += 1;
-        return;
-      }
-      logTermiiDeliveryFailure(
-        `Password recovery code delivery failed through Termii ${deliveryTasks[index].channel}:`,
-        result.reason
-      );
-    });
-
-    if (deliveredCount === 0) {
+    } catch (error) {
+      logTermiiDeliveryFailure('Password recovery code email delivery failed through Termii:', error);
       store.passwordResets = previousResets;
       writeStore();
       return response.status(503).json({
-        error: 'Password recovery code could not be sent. Check the Termii email and SMS configuration.'
+        error: 'Password recovery code could not be sent. Check the Termii email configuration.'
       });
-    }
-    if (deliveredCount < deliveryTasks.length) {
-      deliveryWarning = 'Termii accepted the recovery code through one saved contact, but another delivery failed. Check both your email and SMS.';
     }
   }
   return response.json({
-    message: deliveryWarning || 'If an account exists, a recovery code has been sent to its email and registered phone when available. Check both.'
+    message: 'If an account exists, a recovery code has been sent to its email.'
   });
 });
 
@@ -6894,22 +6809,17 @@ app.post(
       }
 
       try {
-        await sendTermiiSms({
-          ...termiiConfiguration(),
-          phone,
-          message: `DropLag delivery verification code: ${code}. Share it only with your rider when they arrive.`
-        });
         await markDeliveryCodeSent(client, stop.id, codeHash);
       } catch (error) {
-        console.error(`Could not send the delivery verification SMS for ${stop.id}:`, error.message);
+        console.error(`Could not activate the delivery verification code for ${stop.id}:`, error.message);
         return response.status(503).json({
-          error: 'The delivery code was saved, but its SMS could not be sent. Please try again.'
+          error: 'The delivery code could not be activated right now.'
         });
       }
 
       stop.deliveryVerificationCodeLength = 4;
       writeStore();
-      return response.status(201).json({ issued: true, code, smsSent: true });
+      return response.status(201).json({ issued: true, code, smsSent: false });
     } catch (error) {
       console.error('Could not issue delivery verification code:', error);
       return response.status(503).json({ error: 'The delivery code could not be issued right now.' });

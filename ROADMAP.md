@@ -111,7 +111,7 @@ Do not prioritize yet:
 
 - OR-Tools optimization.
 - Automated payouts.
-- SMS delivery codes.
+- SMS notifications.
 - Cross-business batch assignment.
 - Large visual redesign.
 
