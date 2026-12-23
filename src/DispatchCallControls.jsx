@@ -80,10 +80,7 @@ export default function DispatchCallControls({
           : 'Live voice-call signaling is unavailable. Reconnect and try again.'));
       };
       const handleDisconnect = () => {
-        if (!socket.active) {
-          finish();
-          reject(new Error('Live voice-call signaling disconnected. Reconnect and try again.'));
-        }
+        if (!socket.active) socket.connect();
       };
       timeoutId = window.setTimeout(() => {
         finish();
@@ -367,12 +364,13 @@ export default function DispatchCallControls({
     socket.on('disconnect', () => {
       setSocketConnected(false);
       if (activeCallRef.current?.status === 'RINGING') stopRingingTone();
+      setStatus(previous => previous ? 'Reconnecting call service…' : previous);
     });
     socket.on('connect_error', socketError => {
       console.warn('Voice call signaling is disconnected:', socketError.message);
       setSocketConnected(false);
       if (activeCallRef.current?.status === 'RINGING') stopRingingTone();
-      setError('Live voice calling is unavailable. Check the connection and try again.');
+      setError('Live voice calling is reconnecting. Call actions will retry automatically.');
     });
     return () => {
       active = false;
@@ -413,7 +411,6 @@ export default function DispatchCallControls({
     setCallScreenOpen(true);
     setCallMinimized(false);
     try {
-      await waitForSocketConnection();
       void startRingingTone();
       const payload = {
         ...(deliveryId ? { deliveryId } : { supportThreadId })
@@ -424,6 +421,7 @@ export default function DispatchCallControls({
       });
       iceServersRef.current = iceServers;
       setCurrentCall(call);
+      await waitForSocketConnection();
       await createPeer(call);
       setStatus('Ringing…');
       setCalls(previous => [call, ...previous.filter(item => item.call_id !== call.call_id)]);
@@ -440,7 +438,6 @@ export default function DispatchCallControls({
     if (!incomingCall) return;
     setError('');
     try {
-      await waitForSocketConnection();
       const { call, iceServers } = await requestRef.current(
         `/api/dispatch/calls/${encodeURIComponent(incomingCall.call_id)}/accept`,
         { method: 'POST', body: JSON.stringify({}) }
@@ -452,6 +449,7 @@ export default function DispatchCallControls({
       setCallMinimized(false);
       setCallScreenOpen(true);
       setStatus('Connecting…');
+      await waitForSocketConnection();
       await createPeer(call);
       setCalls(previous => previous.map(item => item.call_id === call.call_id ? call : item));
     } catch (callError) {
@@ -578,7 +576,6 @@ export default function DispatchCallControls({
                 <button
                   type="button"
                   onClick={startCall}
-                  disabled={!socketConnected}
                   title={socketConnected ? 'Start an audio call' : 'Waiting for the live call service'}
                   className={compactLauncher
                     ? 'dispatch-call-icon-launcher'

@@ -4171,7 +4171,12 @@ const [authError, setAuthError] = useState('');
           setDriverRouteStatus(currentUser.id, 'IDLE', 0);
         }
       } else {
-        const { stop: completedStop, user: completedDriver, routeSequenceWarning } = await apiRequest(
+        const {
+          stop: completedStop,
+          user: completedDriver,
+          routeSequenceWarning,
+          googleDriveWarning
+        } = await apiRequest(
           `/api/stops/${encodeURIComponent(podStop.id)}/proof`,
           {
             method: 'POST',
@@ -4190,6 +4195,9 @@ const [authError, setAuthError] = useState('');
         ));
         if (routeSequenceWarning) {
           setDeliveryOfferError(`Delivery completed. ${routeSequenceWarning}`);
+        }
+        if (googleDriveWarning) {
+          setDeliveryOfferError(googleDriveWarning);
         }
         if (completedDriver) {
           setUsers(previous => previous.map(user =>
@@ -4698,8 +4706,7 @@ const [authError, setAuthError] = useState('');
                     type="email"
                     required
                     placeholder="user@domain.com"
-                    readOnly={Boolean(pendingGoogleCredential)
-                      || (authRole === 'DRIVER' && Boolean(registerForm.inviteToken && registerForm.email))}
+                    readOnly={Boolean(pendingGoogleCredential)}
                     value={registerForm.email}
                     onChange={(e) => setRegisterForm({ ...registerForm, email: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"

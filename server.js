@@ -52,6 +52,7 @@ import {
 } from './server/delivery-verification.js';
 import { sendTermiiEmail } from './server/termii-email.js';
 import { verifyGoogleCredential } from './server/google-auth.js';
+import { uploadDeliveryProofToGoogleDrive } from './server/google-drive.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
 import {
   createRealtimeEventBus,
@@ -1350,7 +1351,8 @@ async function findRelationalCandidates(
       ) AS has_active_route
     FROM dispatch_deliveries AS delivery
     JOIN rider_dispatch_profiles AS profile
-      ON profile.is_active = TRUE AND profile.is_available = TRUE
+      ON profile.is_active = TRUE
+       AND (profile.is_available = TRUE OR $3::text IS NOT NULL)
     JOIN rider_current_locations AS location
       ON location.rider_id = profile.rider_id AND location.sharing_enabled = TRUE
     CROSS JOIN LATERAL (
@@ -4431,7 +4433,6 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
       && isRiderOfferUnexpired(offer, request.user.id, now)
       && offer.riderIds.includes(request.user.id)
       && !offer.rejectedByIds.includes(request.user.id)
-      && request.user.isAvailable === true
       && request.user.isTracking === true
       && validCoordinates(request.user.lat, request.user.lng)
       && Number.isFinite(new Date(request.user.locationUpdatedAt || '').getTime())
@@ -6954,8 +6955,10 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
     deliveredAt: proofTime
   };
   let routeSequenceWarning = '';
+  let googleDriveProof = null;
   try {
     await databaseRequestClient.query('SAVEPOINT dispatch_delivery_proof');
+    let deliveryCodeVerified = false;
     if (stop.deliveryVerificationRequired) {
       const { rows: codeRows } = await databaseRequestClient.query(`
         SELECT code_hash, recipient_phone_hash, expires_at, sent_at,
@@ -6997,6 +7000,7 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
         SET verified_at = NOW()
         WHERE delivery_id = $1 AND verified_at IS NULL
       `, [stop.id]);
+      deliveryCodeVerified = true;
     }
     const { rows: assignmentRows } = await databaseRequestClient.query(`
       SELECT assignment_id
@@ -7007,6 +7011,25 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
     if (!assignmentRows.length) {
       await databaseRequestClient.query('ROLLBACK TO SAVEPOINT dispatch_delivery_proof');
       return response.status(409).json({ error: 'This delivery no longer has an active assignment.' });
+    }
+    googleDriveProof = await uploadDeliveryProofToGoogleDrive({
+      deliveryId: stop.id,
+      deliveryName: stop.name,
+      customerName,
+      driverNotes,
+      customerSignature: signature,
+      customerPhoto: photo,
+      deliveredAt: proofTime,
+      riderId: request.user.id,
+      deliveryCodeVerified
+    });
+    if (googleDriveProof.status === 'uploaded') {
+      completedStop.googleDriveProof = {
+        folderId: googleDriveProof.folderId,
+        folderName: googleDriveProof.folderName,
+        manifestFileId: googleDriveProof.manifestFileId,
+        manifestUrl: googleDriveProof.manifestUrl
+      };
     }
     await databaseRequestClient.query(`
       INSERT INTO delivery_proofs
@@ -7021,7 +7044,10 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
         customerName,
         driverNotes,
         customerSignature: signature,
-        customerPhoto: photo || null
+        customerPhoto: photo || null,
+        googleDriveProof: googleDriveProof.status === 'uploaded'
+          ? completedStop.googleDriveProof
+          : null
       }),
       proofTime
     ]);
@@ -7066,7 +7092,10 @@ app.post('/api/stops/:id/proof', requireUser, async (request, response) => {
   return response.status(201).json({
     stop: completedStop,
     user: completedDriver ? publicUser(completedDriver) : null,
-    ...(routeSequenceWarning ? { routeSequenceWarning } : {})
+    ...(routeSequenceWarning ? { routeSequenceWarning } : {}),
+    ...(googleDriveProof?.status === 'not_configured'
+      ? { googleDriveWarning: 'Delivery proof was saved locally, but Google Drive upload is not configured.' }
+      : {})
   });
 });
 

@@ -16,6 +16,8 @@ export function createRealtimeSocket() {
     reconnectionAttempts: Infinity,
     reconnectionDelay: 500,
     reconnectionDelayMax: 5000,
-    timeout: 10000
+    timeout: 10000,
+    transports: ['polling', 'websocket'],
+    upgrade: true
   });
 }
