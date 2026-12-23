@@ -21,7 +21,7 @@ We will measure progress using:
 Verified on 2026-12-20:
 
 - `npm run lint` passes.
-- `npm test` passes: 75 passed, 0 failed, 13 skipped. PostgreSQL integration tests are skipped unless `DISPATCH_TEST_DATABASE_URL` is configured.
+- `npm test` passes: 108 passed, 0 failed, 14 skipped. PostgreSQL integration tests are skipped unless `DISPATCH_TEST_DATABASE_URL` is configured.
 - `npm run build` completes, with large-chunk warnings for the main bundle and MapLibre.
 - Local smoke check passed for frontend serving, API health, admin login/session/CSRF/logout, protected routes, geocoding, and Socket.IO handshake.
 - Maintainability hotspots: `server.js` is about 6.7k lines and `src/App.jsx` is about 8.3k lines.

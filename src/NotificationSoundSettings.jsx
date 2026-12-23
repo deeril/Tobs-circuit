@@ -15,6 +15,7 @@ export default function NotificationSoundSettings({
     const nextSound = event.target.value;
     onSoundChange(nextSound);
     onPreviewSound(nextSound);
+
   };
 
   return (
