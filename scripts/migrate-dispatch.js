@@ -162,6 +162,26 @@ async function applyMigrations(client) {
   await client.query('SELECT pg_advisory_lock(819204, 20261109)');
   try {
     await client.query(`
+      CREATE TABLE IF NOT EXISTS public.tobs_app_state (
+        id SMALLINT PRIMARY KEY CHECK (id = 1),
+        state JSONB NOT NULL
+      )
+    `);
+    await client.query(`
+      INSERT INTO public.tobs_app_state (id, state)
+      VALUES (1, $1::jsonb)
+      ON CONFLICT (id) DO NOTHING
+    `, [JSON.stringify({
+      users: [],
+      driverApplications: [],
+      invitations: [],
+      passwordResets: [],
+      stops: [],
+      sessions: [],
+      supportThreads: [],
+      superAdminChallenges: []
+    })]);
+    await client.query(`
       CREATE TABLE IF NOT EXISTS public.tobs_dispatch_migrations (
         migration_id TEXT PRIMARY KEY,
         applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
