@@ -15,9 +15,25 @@ import {
   riderCanCarryDeliveryRoute
 } from '../server/dispatch-route-capacity.js';
 import { hasActiveRiderAssignment } from '../server/dispatch-assignments.js';
+import { isRiderWithinDispatchSearchRadius } from '../server/dispatch-route-proximity.js';
 
 const distance = (fromLat, fromLng, toLat, toLng) =>
   Math.hypot(toLat - fromLat, toLng - fromLng);
+
+test('allows riders on an active route to be found outside the normal pickup radius', () => {
+  assert.equal(isRiderWithinDispatchSearchRadius({
+    directDistanceKm: 25,
+    routeDistanceKm: 40,
+    pickupRadiusKm: 7,
+    activeDeliveryCount: 1
+  }), true);
+  assert.equal(isRiderWithinDispatchSearchRadius({
+    directDistanceKm: 25,
+    routeDistanceKm: 40,
+    pickupRadiusKm: 7,
+    activeDeliveryCount: 0
+  }), false);
+});
 
 test('summarizes idle and active riders who can still receive offers', () => {
   const now = 1_000_000;

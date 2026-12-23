@@ -23,7 +23,10 @@ import {
   resolveBusinessDriverConversation
 } from './server/business-driver-conversations.js';
 import { sequenceStopsByRoad } from './server/dispatch-route-sequencing.js';
-import { distanceToActiveRiderRouteKm } from './server/dispatch-route-proximity.js';
+import {
+  distanceToActiveRiderRouteKm,
+  isRiderWithinDispatchSearchRadius
+} from './server/dispatch-route-proximity.js';
 import {
   hasPendingOfferCapacity,
   isRiderOfferUnexpired,
@@ -1409,7 +1412,12 @@ async function findRelationalCandidates(
     });
     const withinLocationRadius = directDistanceKm <= radiusKm
       && isWithinSearchCells(cells, Number(row.rider_lat), Number(row.rider_lng));
-    if (!withinLocationRadius && routeDistanceKm > radiusKm) return [];
+    if (!isRiderWithinDispatchSearchRadius({
+      directDistanceKm: withinLocationRadius ? directDistanceKm : Infinity,
+      routeDistanceKm,
+      pickupRadiusKm: radiusKm,
+      activeDeliveryCount: row.has_active_route ? 1 : 0
+    })) return [];
     return [{
       ...row,
       distance_km: Math.min(directDistanceKm, routeDistanceKm),
@@ -3309,7 +3317,12 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
       activeStops
     });
     const directDistanceKm = Number(driver.distance_km);
-    if (directDistanceKm > pickupRadiusKm && routeDistanceKm > pickupRadiusKm) return [];
+    if (!isRiderWithinDispatchSearchRadius({
+      directDistanceKm,
+      routeDistanceKm,
+      pickupRadiusKm,
+      activeDeliveryCount: Number(driver.active_delivery_count) || 0
+    })) return [];
     const distanceKm = Math.min(directDistanceKm, routeDistanceKm);
     return [{
       id: driver.rider_id,

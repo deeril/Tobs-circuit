@@ -51,3 +51,14 @@ export function distanceToActiveRiderRouteKm({ pickup, riderLocation, activeStop
   }
   return minimumDistance;
 }
+
+export function isRiderWithinDispatchSearchRadius({
+  directDistanceKm,
+  routeDistanceKm,
+  pickupRadiusKm,
+  activeDeliveryCount = 0
+}) {
+  if (Number(activeDeliveryCount) > 0) return true;
+  return Number(directDistanceKm) <= pickupRadiusKm
+    || Number(routeDistanceKm) <= pickupRadiusKm;
+}
