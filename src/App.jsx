@@ -21,7 +21,11 @@ import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
 import { googleMapsDirectionsUrl } from './map-navigation.js';
 import { fetchWithRetry } from './api-fetch.js';
-import { getGeolocationFailure, getRecordedRiderEarnings } from './rider-dashboard-utils.js';
+import {
+  getGeolocationFailure,
+  getRecordedRiderEarnings,
+  shouldResumeRiderLocation
+} from './rider-dashboard-utils.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 import {
   getSavedNotificationSound,
@@ -156,6 +160,18 @@ const DRIVER_REGISTRATION_VEHICLES = [
 let csrfTokenCache = '';
 let csrfTokenRequest = null;
 const SESSION_USER_CACHE_KEY = 'droplag_cached_session_user';
+const RIDER_LIVE_LOCATION_KEY_PREFIX = 'droplag_live_location_opt_in:';
+
+function setRiderLiveLocationPreference(riderId, enabled) {
+  if (!riderId) return;
+  try {
+    const key = `${RIDER_LIVE_LOCATION_KEY_PREFIX}${riderId}`;
+    if (enabled) localStorage.setItem(key, 'true');
+    else localStorage.removeItem(key);
+  } catch (error) {
+    console.warn('Could not save the rider live-location preference:', error);
+  }
+}
 
 function readCachedJson(key, fallback) {
   try {
@@ -1361,6 +1377,8 @@ const [authError, setAuthError] = useState('');
   const lastRouteOriginGeocodeRef = useRef(0);
   const gpsPositionRef = useRef(null);
   const locationHeartbeatRef = useRef(null);
+  const gpsResumeAttemptedForRef = useRef('');
+  const toggleGpsBroadcastRef = useRef(null);
 
   useEffect(() => () => {
     if (watchIdRef.current !== null && navigator.geolocation) {
@@ -3682,6 +3700,7 @@ const [authError, setAuthError] = useState('');
   // --- LIVE GPS TRACKING SYSTEM ---
   const toggleGpsBroadcast = () => {
     if (isGpsActive) {
+      setRiderLiveLocationPreference(currentUser?.id, false);
       setGpsErrorMessage('');
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
@@ -3737,6 +3756,7 @@ const [authError, setAuthError] = useState('');
       }
 
       setIsGpsActive(true);
+      setRiderLiveLocationPreference(currentUser?.id, true);
       setGpsStatus('Waiting for GPS signal');
       setGpsErrorMessage('');
       gpsPositionRef.current = null;
@@ -3853,6 +3873,7 @@ const [authError, setAuthError] = useState('');
             }
             if (locationFailure.retryable) return;
 
+            setRiderLiveLocationPreference(currentUser?.id, false);
             setIsGpsActive(false);
             if (watchIdRef.current !== null) {
               navigator.geolocation.clearWatch(watchIdRef.current);
@@ -3879,6 +3900,31 @@ const [authError, setAuthError] = useState('');
     }
 
   };
+
+  toggleGpsBroadcastRef.current = toggleGpsBroadcast;
+
+  useEffect(() => {
+    let optedIn = false;
+    if (currentUser?.id) {
+      try {
+        optedIn = localStorage.getItem(
+          `${RIDER_LIVE_LOCATION_KEY_PREFIX}${currentUser.id}`
+        ) === 'true';
+      } catch (error) {
+        console.warn('Could not read the rider live-location preference:', error);
+      }
+    }
+    if (!shouldResumeRiderLocation({
+      role: currentUser?.role,
+      riderId: currentUser?.id,
+      isPreviewSession,
+      isGpsActive,
+      hasOptedIn: optedIn,
+      attemptedRiderId: gpsResumeAttemptedForRef.current
+    })) return;
+    gpsResumeAttemptedForRef.current = currentUser.id;
+    toggleGpsBroadcastRef.current?.();
+  }, [currentUser?.id, currentUser?.role, isGpsActive, isPreviewSession]);
 
   // --- EXTERNAL NAVIGATION ---
   const getNavigationOrigin = () => {

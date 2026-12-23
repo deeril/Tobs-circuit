@@ -129,6 +129,7 @@ export function getGeolocationFailure(error) {
       message: 'Allow location access for Safari in your iPhone settings, make sure Location Services is on, then try again.'
     };
   }
+
   if (code === 3) {
     return {
       retryable: true,
@@ -136,9 +137,26 @@ export function getGeolocationFailure(error) {
       message: 'GPS is taking longer than usual. Move somewhere with a clearer signal.'
     };
   }
+
   return {
     retryable: true,
     status: 'Waiting for GPS',
     message: 'Your phone could not get a GPS fix or network-based location. Check that Location Services is on and move somewhere with a clearer signal.'
   };
+}
+
+export function shouldResumeRiderLocation({
+  role,
+  riderId,
+  isPreviewSession,
+  isGpsActive,
+  hasOptedIn,
+  attemptedRiderId
+}) {
+  return role === 'DRIVER'
+    && Boolean(riderId)
+    && !isPreviewSession
+    && !isGpsActive
+    && hasOptedIn
+    && attemptedRiderId !== riderId;
 }

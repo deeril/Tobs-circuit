@@ -12,7 +12,8 @@ import {
   MAX_ACTIVE_RIDER_DELIVERIES,
   MAX_PENDING_RIDER_OFFERS,
   riderCanAcceptDeliveryRoute,
-  riderCanCarryDeliveryRoute
+  riderCanCarryDeliveryRoute,
+  riderCanReceiveDeliveryOffer
 } from '../server/dispatch-route-capacity.js';
 import { hasActiveRiderAssignment } from '../server/dispatch-assignments.js';
 import { isRiderWithinDispatchSearchRadius } from '../server/dispatch-route-proximity.js';
@@ -33,6 +34,17 @@ test('allows riders on an active route to be found outside the normal pickup rad
     pickupRadiusKm: 7,
     activeDeliveryCount: 0
   }), false);
+});
+
+test('allows an explicitly selected on-route rider to receive an offer but keeps other unavailable riders excluded', () => {
+  const activeRider = { is_active: true, is_available: false };
+  assert.equal(riderCanReceiveDeliveryOffer(activeRider, 'rider-on-route', 'rider-on-route'), true);
+  assert.equal(riderCanReceiveDeliveryOffer(activeRider, 'rider-on-route'), false);
+  assert.equal(riderCanReceiveDeliveryOffer(
+    { is_active: false, is_available: true },
+    'inactive-rider',
+    'inactive-rider'
+  ), false);
 });
 
 test('summarizes idle and active riders who can still receive offers', () => {

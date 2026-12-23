@@ -31,7 +31,8 @@ import {
   hasPendingOfferCapacity,
   isRiderOfferUnexpired,
   riderCanAcceptDeliveryRoute,
-  riderCanCarryDeliveryRoute
+  riderCanCarryDeliveryRoute,
+  riderCanReceiveDeliveryOffer
 } from './server/dispatch-route-capacity.js';
 import { AUTHORIZED_MAP_RIDERS_SQL } from './server/dispatch-map-query.js';
 import { PUBLIC_MARKETPLACE_DRIVERS_SQL } from './server/dispatch-marketplace-query.js';
@@ -1246,7 +1247,7 @@ async function filterRelationalCandidatesByCapacity(
   client,
   candidates,
   incomingDeliveryIds,
-  { forOfferCreation = false } = {}
+  { forOfferCreation = false, selectedRiderId = null } = {}
 ) {
   if (!candidates.length || !incomingDeliveryIds.length) return [];
   const riderIds = [...new Set(candidates.map(candidate => candidate.rider_id))];
@@ -1306,7 +1307,7 @@ async function filterRelationalCandidatesByCapacity(
   }
   return candidates.filter(candidate => {
     const profile = profilesByRider.get(candidate.rider_id);
-    if (!profile || profile.is_active !== true || profile.is_available !== true) return false;
+    if (!riderCanReceiveDeliveryOffer(profile, candidate.rider_id, selectedRiderId)) return false;
     const active = activeByRider.get(candidate.rider_id) || [];
     if (forOfferCreation) {
       return riderCanCarryDeliveryRoute(profile, incomingDeliveries)
@@ -1432,7 +1433,7 @@ async function findRelationalCandidates(
     client,
     nearbyRows,
     incomingDeliveryIds,
-    { forOfferCreation: true }
+    { forOfferCreation: true, selectedRiderId }
   );
 }
 

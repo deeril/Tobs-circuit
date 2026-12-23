@@ -5,7 +5,8 @@ import {
   getGeolocationFailure,
   getNextActiveRide,
   getRecordedRiderEarnings,
-  getRiderEarningsSummary
+  getRiderEarningsSummary,
+  shouldResumeRiderLocation
 } from '../src/rider-dashboard-utils.js';
 
 test('selects the next unfinished assigned ride in saved route order', () => {
@@ -87,4 +88,21 @@ test('keeps raw iOS GPS provider errors out of rider-facing messages', () => {
 test('distinguishes blocked location permission from a retryable GPS timeout', () => {
   assert.equal(getGeolocationFailure({ code: 1 }).retryable, false);
   assert.equal(getGeolocationFailure({ code: 3 }).retryable, true);
+});
+
+test('resumes live location only for an opted-in rider after reload', () => {
+  const session = {
+    role: 'DRIVER',
+    riderId: 'rider-1',
+    isPreviewSession: false,
+    isGpsActive: false,
+    hasOptedIn: true,
+    attemptedRiderId: ''
+  };
+
+  assert.equal(shouldResumeRiderLocation(session), true);
+  assert.equal(shouldResumeRiderLocation({ ...session, hasOptedIn: false }), false);
+  assert.equal(shouldResumeRiderLocation({ ...session, role: 'ADMIN' }), false);
+  assert.equal(shouldResumeRiderLocation({ ...session, isPreviewSession: true }), false);
+  assert.equal(shouldResumeRiderLocation({ ...session, attemptedRiderId: 'rider-1' }), false);
 });
