@@ -11,6 +11,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/socket",
+      "destination": "/api/socket"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/router?__vercel_path=:path*"
     }

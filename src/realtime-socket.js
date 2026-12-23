@@ -12,7 +12,10 @@ export function createRealtimeSocket() {
   return io(socketUrl, {
     path: socketPath,
     withCredentials: true,
-    transports: ['websocket'],
-    reconnection: true
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 500,
+    reconnectionDelayMax: 5000,
+    timeout: 10000
   });
 }

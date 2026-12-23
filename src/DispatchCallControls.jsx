@@ -56,6 +56,45 @@ export default function DispatchCallControls({
     requestRef.current = request;
   }, [request]);
 
+  const waitForSocketConnection = useCallback(async (timeoutMs = 7000) => {
+    const socket = socketRef.current;
+    if (!socket) throw new Error('Live voice-call signaling is unavailable. Reconnect and try again.');
+    if (socket.connected) return socket;
+    socket.connect();
+    return new Promise((resolve, reject) => {
+      let timeoutId;
+      const finish = () => {
+        window.clearTimeout(timeoutId);
+        socket.off('connect', handleConnect);
+        socket.off('connect_error', handleError);
+        socket.off('disconnect', handleDisconnect);
+      };
+      const handleConnect = () => {
+        finish();
+        resolve(socket);
+      };
+      const handleError = socketError => {
+        finish();
+        reject(new Error(socketError?.message
+          ? `Live voice-call signaling is unavailable: ${socketError.message}`
+          : 'Live voice-call signaling is unavailable. Reconnect and try again.'));
+      };
+      const handleDisconnect = () => {
+        if (!socket.active) {
+          finish();
+          reject(new Error('Live voice-call signaling disconnected. Reconnect and try again.'));
+        }
+      };
+      timeoutId = window.setTimeout(() => {
+        finish();
+        reject(new Error('Live voice-call signaling is reconnecting. Wait a moment and try again.'));
+      }, timeoutMs);
+      socket.on('connect', handleConnect);
+      socket.on('connect_error', handleError);
+      socket.on('disconnect', handleDisconnect);
+    });
+  }, []);
+
   const stopRingingTone = useCallback(() => {
     ringbackRequestedRef.current = false;
     ringbackStopRef.current?.();
@@ -139,17 +178,15 @@ export default function DispatchCallControls({
     setActiveCall(call);
   }, [stopRingingTone]);
 
-  const sendSignal = useCallback((callId, type, data) => new Promise((resolve, reject) => {
-    const socket = socketRef.current;
-    if (!socket?.connected) {
-      reject(new Error('Live call signaling is disconnected. Reconnect and try again.'));
-      return;
-    }
-    socket.emit('dispatch:call:signal', { callId, type, data }, result => {
-      if (!result?.ok) reject(new Error(result?.error || 'Call signaling failed.'));
-      else resolve();
+  const sendSignal = useCallback(async (callId, type, data) => {
+    const socket = await waitForSocketConnection();
+    return new Promise((resolve, reject) => {
+      socket.emit('dispatch:call:signal', { callId, type, data }, result => {
+        if (!result?.ok) reject(new Error(result?.error || 'Call signaling failed.'));
+        else resolve();
+      });
     });
-  }), []);
+  }, [waitForSocketConnection]);
 
   const processSignal = useCallback(async signal => {
     const call = activeCallRef.current;
@@ -376,9 +413,7 @@ export default function DispatchCallControls({
     setCallScreenOpen(true);
     setCallMinimized(false);
     try {
-      if (!socketRef.current?.connected) {
-        throw new Error('Live voice-call signaling is disconnected. Reconnect and try again.');
-      }
+      await waitForSocketConnection();
       void startRingingTone();
       const payload = {
         ...(deliveryId ? { deliveryId } : { supportThreadId })
@@ -405,9 +440,7 @@ export default function DispatchCallControls({
     if (!incomingCall) return;
     setError('');
     try {
-      if (!socketRef.current?.connected) {
-        throw new Error('Live voice-call signaling is disconnected. Reconnect and try again.');
-      }
+      await waitForSocketConnection();
       const { call, iceServers } = await requestRef.current(
         `/api/dispatch/calls/${encodeURIComponent(incomingCall.call_id)}/accept`,
         { method: 'POST', body: JSON.stringify({}) }
@@ -501,7 +534,7 @@ export default function DispatchCallControls({
     if (!swipeDragRef.current.dragging || !swipeTrackRef.current || !swipeThumbRef.current) return;
     const maxTravel = Math.max(
       60,
-      (swipeTrackRef.current.clientWidth - swipeThumbRef.current.clientWidth) / 2 - 6
+      swipeTrackRef.current.clientWidth - swipeThumbRef.current.clientWidth - 12
     );
     const offsetX = Math.max(
       -maxTravel,
@@ -515,7 +548,7 @@ export default function DispatchCallControls({
     if (!swipeDragRef.current.dragging) return;
     const thumbWidth = swipeThumbRef.current?.clientWidth || 48;
     const maxTravel = swipeTrackRef.current
-      ? Math.max(60, (swipeTrackRef.current.clientWidth - thumbWidth) / 2 - 6)
+      ? Math.max(60, swipeTrackRef.current.clientWidth - thumbWidth - 12)
       : 110;
     const threshold = maxTravel * 0.68;
     const offsetX = swipeDragRef.current.offsetX;
