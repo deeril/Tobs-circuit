@@ -128,6 +128,15 @@ export function shouldRunDispatchMigrations(environment = process.env) {
   return environment.NODE_ENV === 'production';
 }
 
+export function shouldSkipMissingDispatchDatabase(environment = process.env) {
+  const stagingUrl = [
+    environment.VERCEL_PROJECT_PRODUCTION_URL,
+    environment.VERCEL_URL,
+    environment.VERCEL_GIT_COMMIT_REF
+  ].filter(Boolean).join(' ').toLowerCase();
+  return stagingUrl.includes('staging');
+}
+
 async function getSchemaObjectCount(client, migration) {
   const tables = await client.query(`
     SELECT COUNT(*)::int AS count
@@ -218,6 +227,10 @@ async function runDispatchMigrations() {
     || process.env.POSTGRES_URL
     || process.env.POSTGRES_PRISMA_URL;
   if (!databaseUrl) {
+    if (shouldSkipMissingDispatchDatabase()) {
+      console.warn('Skipping dispatch migrations: staging environment has no database URL.');
+      return;
+    }
     throw new Error('Set DATABASE_URL before applying production dispatch migrations.');
   }
 

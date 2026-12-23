@@ -5,8 +5,18 @@ import {
   classifySchemaObjectCount,
   extractMigrationBody,
   migrations,
+  shouldSkipMissingDispatchDatabase,
   shouldRunDispatchMigrations
 } from '../scripts/migrate-dispatch.js';
+
+test('database-less staging builds skip dispatch migrations without masking production failures', () => {
+  assert.equal(shouldSkipMissingDispatchDatabase({
+    VERCEL_PROJECT_PRODUCTION_URL: 'tobs-circuit-staging-tobs2.vercel.app'
+  }), true);
+  assert.equal(shouldSkipMissingDispatchDatabase({
+    VERCEL_PROJECT_PRODUCTION_URL: 'tobs-circuit-tobs2.vercel.app'
+  }), false);
+});
 
 test('dispatch migration schema checks allow absent or complete schemas only', () => {
   assert.equal(classifySchemaObjectCount(0, 4, 'test'), 'missing');
