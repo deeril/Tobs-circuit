@@ -173,6 +173,18 @@ function setRiderLiveLocationPreference(riderId, enabled) {
   }
 }
 
+function showLiveLocationLoginNotification(role) {
+  const body = role === 'ADMIN'
+    ? 'Open dispatch to view riders sharing live location.'
+    : 'Open DropLag to manage live location sharing.';
+  const notification = new window.Notification('DropLag live location', {
+    body,
+    icon: brandLogo,
+    tag: `droplag-live-location-${role}-${Date.now()}`
+  });
+  notification.onclick = () => window.focus();
+}
+
 function readCachedJson(key, fallback) {
   try {
     const value = localStorage.getItem(key);
@@ -833,6 +845,10 @@ function RoutePlannerApp() {
   const [credentialsReady, setCredentialsReady] = useState(() =>
     Boolean(readCachedSessionUser())
   );
+  const [sessionValidated, setSessionValidated] = useState(false);
+  const [loginLocationNoticeDismissedFor, setLoginLocationNoticeDismissedFor] = useState('');
+  const [loginLocationNoticeFeedback, setLoginLocationNoticeFeedback] = useState('');
+  const loginLocationNoticeHandledRef = useRef('');
   const [showBrandSplash, setShowBrandSplash] = useState(true);
   const [logoUploadError, setLogoUploadError] = useState('');
 
@@ -933,7 +949,10 @@ const [authError, setAuthError] = useState('');
           cacheSessionUser(null);
         }
       } finally {
-        if (!cancelled) setCredentialsReady(true);
+        if (!cancelled) {
+          setCredentialsReady(true);
+          setSessionValidated(true);
+        }
       }
     };
 
@@ -942,6 +961,36 @@ const [authError, setAuthError] = useState('');
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!sessionValidated || !credentialsReady) return;
+    if (!currentUser?.id || !['ADMIN', 'DRIVER'].includes(currentUser.role) || isPreviewSession) {
+      loginLocationNoticeHandledRef.current = '';
+      return;
+    }
+
+    const loginKey = `${currentUser.id}:${currentUser.role}`;
+    if (loginLocationNoticeHandledRef.current === loginKey) return;
+    loginLocationNoticeHandledRef.current = loginKey;
+
+    if (typeof window.Notification === 'undefined') {
+      return;
+    }
+
+    if (window.Notification.permission === 'granted') {
+      try {
+        showLiveLocationLoginNotification(currentUser.role);
+      } catch (error) {
+        console.error('Could not show the live-location login notification:', error);
+      }
+    }
+  }, [
+    credentialsReady,
+    currentUser?.id,
+    currentUser?.role,
+    isPreviewSession,
+    sessionValidated
+  ]);
 
   useEffect(() => {
     if (!currentUser?.id) return;
@@ -2238,6 +2287,7 @@ const [authError, setAuthError] = useState('');
           vehicleType: registerForm.vehicleType || previous.vehicleType
         }));
       }
+      prepareLiveLocationLoginNotice();
       setCurrentUser(user);
       cacheSessionUser(user);
       setAuthError('');
@@ -2268,6 +2318,7 @@ const [authError, setAuthError] = useState('');
         setShowDeliveryTypePicker(false);
       }
       if (user.role === 'DRIVER') setShowDeliveryTypePicker(false);
+      prepareLiveLocationLoginNotice();
       setCurrentUser(user);
       cacheSessionUser(user);
       setAuthError('');
@@ -2309,6 +2360,7 @@ const [authError, setAuthError] = useState('');
       });
       setActiveAdminView('OVERVIEW');
       setShowDeliveryTypePicker(false);
+      prepareLiveLocationLoginNotice();
       setCurrentUser(user);
       cacheSessionUser(user);
       setPendingGoogleCredential('');
@@ -2351,6 +2403,7 @@ const [authError, setAuthError] = useState('');
         body: JSON.stringify(registration)
       });
       const { user } = registrationResponse;
+      prepareLiveLocationLoginNotice();
       if (user.role === 'ADMIN') {
         setActiveAdminView('OVERVIEW');
         setShowDeliveryTypePicker(false);
@@ -2497,6 +2550,42 @@ const [authError, setAuthError] = useState('');
     setIsPreviewSession(false);
     setAuthTab('LOGIN');
     setAuthRole('DRIVER');
+    setLoginLocationNoticeDismissedFor('');
+    setLoginLocationNoticeFeedback('');
+    loginLocationNoticeHandledRef.current = '';
+  };
+
+  const prepareLiveLocationLoginNotice = () => {
+    setLoginLocationNoticeDismissedFor('');
+    setLoginLocationNoticeFeedback('');
+    loginLocationNoticeHandledRef.current = '';
+  };
+
+  const enableLiveLocationNotifications = async () => {
+    if (typeof window.Notification === 'undefined') {
+      setLoginLocationNoticeFeedback('This browser does not support desktop notifications.');
+      return;
+    }
+
+    if (window.Notification.permission === 'denied') {
+      setLoginLocationNoticeFeedback('Notifications are blocked. Allow them in this site’s browser settings.');
+      return;
+    }
+
+    try {
+      const permission = window.Notification.permission === 'granted'
+        ? 'granted'
+        : await window.Notification.requestPermission();
+      if (permission === 'granted') {
+        showLiveLocationLoginNotification(currentUser.role);
+        setLoginLocationNoticeFeedback('Browser notifications are enabled.');
+      } else {
+        setLoginLocationNoticeFeedback('Allow notifications in the browser prompt to receive login alerts.');
+      }
+    } catch (error) {
+      console.error('Could not enable live-location notifications:', error);
+      setLoginLocationNoticeFeedback(`Notifications could not be enabled: ${error.message}`);
+    }
   };
 
   const sendSupportMessage = async (event) => {
@@ -4392,6 +4481,136 @@ const [authError, setAuthError] = useState('');
     />
   ) : null;
 
+  const currentLoginNoticeKey = currentUser?.id
+    ? `${currentUser.id}:${currentUser.role}`
+    : '';
+  const browserNotificationPermission = typeof window === 'undefined'
+    || typeof window.Notification === 'undefined'
+    ? 'unsupported'
+    : window.Notification.permission;
+  const loginLocationNotice = sessionValidated
+    && credentialsReady
+    && loginLocationNoticeDismissedFor !== currentLoginNoticeKey
+    && Boolean(currentLoginNoticeKey)
+    && ['ADMIN', 'DRIVER'].includes(currentUser?.role)
+    && !isPreviewSession
+    ? createPortal(
+      <div className="fixed inset-0 z-[200] grid place-items-center overflow-y-auto bg-slate-950/70 p-4">
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="live-location-login-title"
+          aria-describedby="live-location-login-description"
+          className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl sm:p-6"
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-violet-100 text-violet-700">
+                <BellRing className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 id="live-location-login-title" className="text-base font-black">
+                  Live location & notifications
+                </h2>
+                <p className="mt-1 text-[11px] font-medium text-slate-500">
+                  Set up location updates for this sign-in.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLoginLocationNoticeDismissedFor(currentLoginNoticeKey)}
+              aria-label="Close location and notification setup"
+              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <p id="live-location-login-description" className="mt-4 text-xs leading-relaxed text-slate-600">
+            {currentUser.role === 'ADMIN'
+              ? 'Admins do not share their own GPS location. Browser alerts can let you know when rider live location is available.'
+              : 'Allow live location to appear to dispatch while you are working. You can stop sharing at any time.'}
+          </p>
+
+          {currentUser.role === 'DRIVER' && (
+            <section className="mt-4 rounded-2xl border border-violet-200 bg-violet-50 p-3">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-violet-950">
+                <MapPin className="h-4 w-4" aria-hidden="true" />
+                <span>Rider live location</span>
+              </div>
+              {currentUser.driverProfileComplete === false ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                  Complete your rider profile before enabling live location.
+                </p>
+              ) : isGpsActive ? (
+                <p className="mt-2 text-[11px] font-semibold text-emerald-800" role="status">
+                  Live location sharing is on.
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => toggleGpsBroadcastRef.current?.()}
+                  className="mt-3 w-full rounded-xl bg-violet-700 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-violet-800"
+                >
+                  Allow live location
+                </button>
+              )}
+              {gpsErrorMessage && (
+                <p className="mt-2 text-[10px] leading-relaxed text-rose-700" role="status">
+                  {gpsErrorMessage}
+                </p>
+              )}
+            </section>
+          )}
+
+          <section className="mt-3 rounded-2xl border border-slate-200 p-3">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-slate-800">
+              <BellRing className="h-4 w-4 text-violet-700" aria-hidden="true" />
+              <span>Browser notifications</span>
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+              A brief live-location alert is shown at sign-in when browser notifications are allowed. It never includes GPS coordinates.
+            </p>
+            {browserNotificationPermission === 'denied' ? (
+              <p className="mt-2 text-[10px] font-semibold text-amber-800" role="status">
+                Notifications are blocked. Allow them in this site’s browser settings.
+              </p>
+            ) : browserNotificationPermission === 'unsupported' ? (
+              <p className="mt-2 text-[10px] font-semibold text-amber-800" role="status">
+                This browser does not support desktop notifications.
+              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={enableLiveLocationNotifications}
+                className="mt-3 w-full rounded-xl border border-violet-300 bg-white px-4 py-2.5 text-xs font-extrabold text-violet-800 hover:bg-violet-50"
+              >
+                {browserNotificationPermission === 'granted'
+                  ? 'Send notification again'
+                  : 'Allow notifications'}
+              </button>
+            )}
+            {loginLocationNoticeFeedback && (
+              <p className="mt-2 text-[10px] font-semibold text-slate-600" role="status" aria-live="polite">
+                {loginLocationNoticeFeedback}
+              </p>
+            )}
+          </section>
+
+          <button
+            type="button"
+            onClick={() => setLoginLocationNoticeDismissedFor(currentLoginNoticeKey)}
+            className="mt-4 w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800"
+          >
+            Continue
+          </button>
+        </section>
+      </div>,
+      document.body
+    )
+    : null;
+
   if (!credentialsReady) {
     return (
       <main
@@ -5064,6 +5283,7 @@ const [authError, setAuthError] = useState('');
       </label>
     );
     return (
+      <>
       <main className="min-h-dvh overflow-y-auto bg-slate-100 px-4 py-8 text-slate-900">
         {openDriverApplicationDocument && createPortal(
           <div className="fixed inset-0 z-[120] grid place-items-center bg-slate-950/60 p-3 sm:p-5">
@@ -5264,6 +5484,8 @@ const [authError, setAuthError] = useState('');
           </form>
         </section>
       </main>
+      {loginLocationNotice}
+      </>
     );
   }
 
@@ -5273,6 +5495,7 @@ const [authError, setAuthError] = useState('');
   return (
     <>
     {brandSplash}
+    {loginLocationNotice}
     {dispatchNotificationError && !profileMenuOpen && createPortal(
       <div className="profile-menu-notification-toast" role="alert">
         <span>{dispatchNotificationError}</span>
