@@ -1,5 +1,6 @@
 export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
   SELECT profile.rider_id, profile.vehicle_type,
+         profile.is_available,
          location.latitude AS lat, location.longitude AS lng,
          location.recorded_at AS location_updated_at,
          driver.name, driver.vehicle, driver.zone,
@@ -62,7 +63,11 @@ export const PUBLIC_MARKETPLACE_DRIVERS_SQL = `
     ) AS center(latitude, longitude, enabled)
     WHERE center.enabled = TRUE
   ) AS search_distance
-  WHERE profile.is_active = TRUE AND profile.is_available = TRUE
+  WHERE profile.is_active = TRUE
+    AND (
+      profile.is_available = TRUE
+      OR active_route.active_delivery_count > 0
+    )
     AND ($5::boolean = TRUE OR $6::boolean = TRUE)
     AND (
       search_distance.distance_km <= $7

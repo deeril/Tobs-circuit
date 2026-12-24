@@ -3285,8 +3285,9 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
     candidates = store.users.filter(driver => {
       if (driver.role !== 'DRIVER' || driver.status !== 'ACTIVE'
         || driver.driverProfileComplete === false
-        || driver.isAvailable !== true
         || driver.isTracking !== true || !validCoordinates(driver.lat, driver.lng)) return false;
+      const activeStops = getActiveStoreDeliveriesForRider(driver.id);
+      if (driver.isAvailable !== true && activeStops.length === 0) return false;
       const updatedAt = new Date(driver.locationUpdatedAt || '').getTime();
       if (!Number.isFinite(updatedAt) || now - updatedAt >= 90_000) return false;
       const targetPickup = pickup || businessOrigin;
@@ -3294,14 +3295,17 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
       const routeDistanceKm = distanceToActiveRiderRouteKm({
         pickup: targetPickup,
         riderLocation: { lat: driver.lat, lng: driver.lng },
-        activeStops: getActiveStoreDeliveriesForRider(driver.id)
+        activeStops
       });
-      return distanceKm <= pickupRadiusKm || routeDistanceKm <= pickupRadiusKm;
+      return activeStops.length > 0
+        || distanceKm <= pickupRadiusKm
+        || routeDistanceKm <= pickupRadiusKm;
     }).map(driver => ({
       rider_id: driver.id,
       name: driver.name,
       vehicle: driver.vehicle || '',
       vehicle_type: driver.vehicleType || null,
+      is_available: driver.isAvailable === true,
       zone: driver.zone || '',
       lat: driver.lat,
       lng: driver.lng,
@@ -3333,6 +3337,7 @@ app.get('/api/marketplace/drivers', requireUser, requireAdmin, rateLimit({ limit
       vehicle: driver.vehicle || driver.vehicle_type || '',
       vehicleType: driver.vehicle_type || '',
       zone: driver.zone || '',
+      isAvailable: driver.is_available === true,
       activeDeliveryCount: Number(driver.active_delivery_count) || 0,
       pendingOfferCount: Number(driver.pending_offer_count) || 0,
       lat: Number(driver.lat),

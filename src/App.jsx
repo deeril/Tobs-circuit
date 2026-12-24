@@ -1784,13 +1784,13 @@ const [authError, setAuthError] = useState('');
         ...allDriversById.get(rider.id),
         ...rider,
         status: 'ACTIVE',
-        isAvailable: true,
+        isAvailable: rider.isAvailable !== false,
         isTracking: true
       });
       mapRidersById.set(rider.id, {
         ...mapRidersById.get(rider.id),
         ...rider,
-        isAvailable: true,
+        isAvailable: rider.isAvailable !== false,
         isTracking: true
       });
     }
@@ -1866,7 +1866,7 @@ const [authError, setAuthError] = useState('');
         ...rider,
         status: 'ACTIVE',
         routeStatus: 'IDLE',
-        isAvailable: true,
+        isAvailable: rider.isAvailable !== false,
         isTracking: true
       });
     }
@@ -3602,7 +3602,7 @@ const [authError, setAuthError] = useState('');
       if (findRider) {
         await requestRidersForStop(
           stopPayloads[0],
-          newStopForm.assignedDriverId,
+          '',
           stopPayloads.map(stop => stop.id)
         );
       }
@@ -3614,7 +3614,7 @@ const [authError, setAuthError] = useState('');
           address: '',
           lat: null,
           lng: null,
-          assignedDriverId: activeDriverId,
+          assignedDriverId: '',
           requiredVehicleType: '',
           priority: 'NORMAL',
           timeWindow: '10:00 - 13:00',

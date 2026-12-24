@@ -551,7 +551,7 @@ describe('dispatch PostgreSQL integration', () => {
     assert.deepEqual(await visibleForBusiness(businessIds[2]), []);
   });
 
-  it('finds available riders already on eligible routes across businesses', { skip: !enabled }, async () => {
+  it('shows active-route riders across businesses even when unavailable', { skip: !enabled }, async () => {
     const businessId = randomUUID();
     const riderIds = {
       public: randomUUID(),
@@ -565,7 +565,7 @@ describe('dispatch PostgreSQL integration', () => {
       [riderIds.stale, true, true],
       [riderIds.offline, true, false],
       [riderIds.pending, false, true],
-      [riderIds.assigned, true, true]
+      [riderIds.assigned, true, false]
     ]) {
       await pool.query(`
         INSERT INTO rider_dispatch_profiles (rider_id, is_active, is_available)
@@ -617,10 +617,11 @@ describe('dispatch PostgreSQL integration', () => {
     assert.equal(rows[0].name, 'Unlinked public rider');
     assert.equal(rows[0].zone, 'Ikeja');
     assert.equal(rows.find(row => row.rider_id === riderIds.assigned).active_delivery_count, 1);
+    assert.equal(rows.find(row => row.rider_id === riderIds.assigned).is_available, false);
     const activeMapRiders = await pool.query(AUTHORIZED_MAP_RIDERS_SQL, [businessId]);
     assert.equal(
       activeMapRiders.rows.find(row => row.rider_id === riderIds.assigned).is_available,
-      true
+      false
     );
     const marketplaceForAnotherBusiness = await pool.query(PUBLIC_MARKETPLACE_DRIVERS_SQL, [
       6.8, 3.8, 6.5244, 3.3792, true, true, 7
