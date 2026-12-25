@@ -3333,7 +3333,7 @@ const [authError, setAuthError] = useState('');
     setDeliverySearchFeedback({
       stopId: stop.id,
       state: 'searching',
-      message: `Searching for available drivers near ${stop.pickupAddress || 'the pickup'}…`
+      message: `Searching for nearby riders with capacity near ${stop.pickupAddress || 'the pickup'}…`
     });
     startRiderSearchSoundLoop();
     try {

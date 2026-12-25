@@ -36,10 +36,11 @@ test('allows riders on an active route to be found outside the normal pickup rad
   }), false);
 });
 
-test('allows an explicitly selected on-route rider to receive an offer but keeps other unavailable riders excluded', () => {
+test('allows an on-route rider to receive offers while excluding unavailable idle riders', () => {
   const activeRider = { is_active: true, is_available: false };
-  assert.equal(riderCanReceiveDeliveryOffer(activeRider, 'rider-on-route', 'rider-on-route'), true);
+  assert.equal(riderCanReceiveDeliveryOffer(activeRider, 'rider-on-route', null, 1), true);
   assert.equal(riderCanReceiveDeliveryOffer(activeRider, 'rider-on-route'), false);
+  assert.equal(riderCanReceiveDeliveryOffer(activeRider, 'rider-on-route', 'rider-on-route'), true);
   assert.equal(riderCanReceiveDeliveryOffer(
     { is_active: false, is_available: true },
     'inactive-rider',

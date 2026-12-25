@@ -579,7 +579,7 @@ function RiderDashboard({
             <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-5 text-center">
               <Package className="mx-auto h-7 w-7 text-slate-300" />
               <p className="mt-2 text-xs font-bold text-slate-700">No incoming rides</p>
-              <p className="mt-1 text-[10px] text-slate-500">New dispatch requests will appear here when you are available.</p>
+              <p className="mt-1 text-[10px] text-slate-500">New requests can also arrive while you are on a route, if capacity allows.</p>
             </div>
           ) : offers.map(offer => {
             const stop = offer.stop || {};

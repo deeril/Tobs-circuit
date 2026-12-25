@@ -1307,8 +1307,13 @@ async function filterRelationalCandidatesByCapacity(
   }
   return candidates.filter(candidate => {
     const profile = profilesByRider.get(candidate.rider_id);
-    if (!riderCanReceiveDeliveryOffer(profile, candidate.rider_id, selectedRiderId)) return false;
     const active = activeByRider.get(candidate.rider_id) || [];
+    if (!riderCanReceiveDeliveryOffer(
+      profile,
+      candidate.rider_id,
+      selectedRiderId,
+      active.length
+    )) return false;
     if (forOfferCreation) {
       return riderCanCarryDeliveryRoute(profile, incomingDeliveries)
         && hasPendingOfferCapacity(pendingByRider.get(candidate.rider_id) || 0);
@@ -1353,7 +1358,21 @@ async function findRelationalCandidates(
     FROM dispatch_deliveries AS delivery
     JOIN rider_dispatch_profiles AS profile
       ON profile.is_active = TRUE
-       AND (profile.is_available = TRUE OR $3::text IS NOT NULL)
+       AND (
+         profile.is_available = TRUE
+         OR $3::text IS NOT NULL
+         OR EXISTS (
+           SELECT 1
+           FROM delivery_assignments AS active_assignment
+           JOIN dispatch_deliveries AS active_delivery
+             ON active_delivery.delivery_id = active_assignment.delivery_id
+            AND active_delivery.business_id = active_assignment.business_id
+           WHERE active_assignment.rider_id = profile.rider_id
+             AND active_assignment.status = 'ACTIVE'
+             AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED',
+               'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED')
+         )
+       )
     JOIN rider_current_locations AS location
       ON location.rider_id = profile.rider_id AND location.sharing_enabled = TRUE
     CROSS JOIN LATERAL (
@@ -1443,7 +1462,7 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
     if (relational) {
       const { rows: lockedProfiles } = await databaseRequestClient.query(`
         SELECT rider_id FROM rider_dispatch_profiles
-        WHERE rider_id = $1 AND is_active = TRUE AND is_available = TRUE
+        WHERE rider_id = $1 AND is_active = TRUE
         FOR UPDATE
       `, [riderId]);
       if (lockedProfiles.length !== 1) return false;
@@ -1463,7 +1482,7 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
         JOIN dispatch_deliveries AS delivery ON delivery.delivery_id = offer.delivery_id
         JOIN rider_dispatch_profiles AS profile
           ON profile.rider_id = offer.rider_id
-          AND profile.is_active = TRUE AND profile.is_available = TRUE
+          AND profile.is_active = TRUE
         JOIN rider_current_locations AS location
           ON location.rider_id = offer.rider_id AND location.sharing_enabled = TRUE
         WHERE offer.batch_id = $1::uuid
@@ -1474,6 +1493,20 @@ async function claimDeliveryAssignment({ deliveryId, offerId, ownerAdminId, ride
           AND (offer.expires_at IS NULL OR offer.expires_at > NOW())
           AND delivery.status NOT IN ('DELIVERED', 'FAILED', 'CANCELLED')
           AND location.recorded_at >= NOW() - INTERVAL '90 seconds'
+          AND (
+            profile.is_available = TRUE
+            OR EXISTS (
+              SELECT 1
+              FROM delivery_assignments AS active_assignment
+              JOIN dispatch_deliveries AS active_delivery
+                ON active_delivery.delivery_id = active_assignment.delivery_id
+               AND active_delivery.business_id = active_assignment.business_id
+              WHERE active_assignment.rider_id = profile.rider_id
+                AND active_assignment.status = 'ACTIVE'
+                AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED',
+                  'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED')
+            )
+          )
           AND (delivery.zone_id IS NULL OR profile.zone_id IS NULL
             OR lower(profile.zone_id) = lower(delivery.zone_id))
           AND (delivery.required_vehicle_type IS NULL
@@ -1603,7 +1636,8 @@ async function acceptRelationalDeliveryBatch({ batchOfferId, rider, request }) {
       return { found: false };
     }
     const batch = batchRows[0];
-    if (batch.status !== 'PENDING' || new Date(batch.expires_at).getTime() <= Date.now()) {
+    if (batch.status !== 'PENDING'
+      || (batch.expires_at !== null && new Date(batch.expires_at).getTime() <= Date.now())) {
       return reject(409, 'This grouped offer has expired or is no longer available.');
     }
 
@@ -1615,15 +1649,15 @@ async function acceptRelationalDeliveryBatch({ batchOfferId, rider, request }) {
       JOIN rider_current_locations AS location
         ON location.rider_id = profile.rider_id
       WHERE profile.rider_id = $1
-        AND profile.is_active = TRUE AND profile.is_available = TRUE
+        AND profile.is_active = TRUE
         AND location.sharing_enabled = TRUE
         AND location.recorded_at >= NOW() - INTERVAL '90 seconds'
       FOR UPDATE OF profile
     `, [rider.id]);
     if (profiles.length !== 1 || rider.status !== 'ACTIVE'
-      || rider.driverProfileComplete === false || rider.isAvailable !== true
+      || rider.driverProfileComplete === false
       || rider.isTracking !== true) {
-      return reject(409, 'Confirm your availability and live location, then check for another delivery.');
+      return reject(409, 'Confirm your live location, then check for another delivery.');
     }
     const profile = profiles[0];
 
@@ -4002,9 +4036,10 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
   const discoveredRiders = new Map();
   const radiusKm = pickupRadiusKm;
   for (const rider of store.users) {
+    const activeStops = getActiveStoreDeliveriesForRider(rider.id);
     if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
       || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
-      || rider.isAvailable !== true || !rider.isTracking
+      || (rider.isAvailable !== true && activeStops.length === 0) || !rider.isTracking
       || !validCoordinates(rider.lat, rider.lng)
       || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))) continue;
     if (stop.requiredVehicleType
@@ -4017,7 +4052,7 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
     const routeDistanceKm = distanceToActiveRiderRouteKm({
       pickup,
       riderLocation,
-      activeStops: getActiveStoreDeliveriesForRider(rider.id)
+      activeStops
     });
     const nearCurrentLocation = distanceKm <= pickupRadiusKm
       && isWithinSearchCells(h3Cells, rider.lat, rider.lng);
@@ -4333,9 +4368,10 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
   const discoveredRiders = new Map();
   const radiusKm = pickupRadiusKm;
   for (const rider of store.users) {
+    const activeStops = getActiveStoreDeliveriesForRider(rider.id);
     if (rider.role !== 'DRIVER' || (selectedRiderId && rider.id !== selectedRiderId)
       || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
-      || rider.isAvailable !== true || !rider.isTracking
+      || (rider.isAvailable !== true && activeStops.length === 0) || !rider.isTracking
       || !validCoordinates(rider.lat, rider.lng)
       || !hasPendingOfferCapacity(getPendingStoreOfferCount(rider.id))
       || (firstStop.requiredVehicleType
@@ -4348,7 +4384,7 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
     const routeDistanceKm = distanceToActiveRiderRouteKm({
       pickup,
       riderLocation,
-      activeStops: getActiveStoreDeliveriesForRider(rider.id)
+      activeStops
     });
     const nearCurrentLocation = distanceKm <= pickupRadiusKm
       && isWithinSearchCells(h3Cells, rider.lat, rider.lng);
@@ -4573,7 +4609,20 @@ app.get('/api/delivery-offers', requireUser, async (request, response) => {
                 FROM rider_dispatch_profiles AS profile
                 WHERE profile.rider_id = batch.rider_id
                   AND profile.is_active = TRUE
-                  AND profile.is_available = TRUE
+                  AND (
+                    profile.is_available = TRUE
+                    OR EXISTS (
+                      SELECT 1
+                      FROM delivery_assignments AS active_assignment
+                      JOIN dispatch_deliveries AS active_delivery
+                        ON active_delivery.delivery_id = active_assignment.delivery_id
+                       AND active_delivery.business_id = active_assignment.business_id
+                      WHERE active_assignment.rider_id = profile.rider_id
+                        AND active_assignment.status = 'ACTIVE'
+                        AND active_delivery.status NOT IN ('DELIVERED', 'COMPLETED', 'FAILED',
+                          'UNDELIVERED', 'DELIVERY_FAILED', 'CANCELLED')
+                    )
+                  )
               )
               AND (
                 (
@@ -5692,6 +5741,7 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
       item.id === id && item.ownerAdminId === offer.ownerAdminId
     ));
     const locationUpdatedAt = new Date(rider?.locationUpdatedAt || '').getTime();
+    const activeRiderStops = rider ? getActiveStoreDeliveriesForRider(rider.id) : [];
     const searchPoints = [
       { lat: stop?.pickupLat, lng: stop?.pickupLng },
       ...(offer.businessOrigin ? [offer.businessOrigin] : [])
@@ -5703,13 +5753,13 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
     );
     if (!rider || !stop || routeStops.some(routeStop => !routeStop || routeStop.assignedDriverId)
       || rider.status !== 'ACTIVE' || rider.driverProfileComplete === false
-      || rider.isAvailable !== true
+      || (rider.isAvailable !== true && activeRiderStops.length === 0)
       || rider.isTracking !== true || !validCoordinates(rider.lat, rider.lng)
       || !Number.isFinite(locationUpdatedAt) || now - locationUpdatedAt >= 90_000
       || !withinOfferRadius
       || (routeStops[0]?.requiredVehicleType
         && String(rider.vehicleType || '').toUpperCase() !== routeStops[0].requiredVehicleType)
-      || !riderCanAcceptStoreDeliveries(rider, routeStops)) {
+      || !riderCanAcceptDeliveryRoute(rider, activeRiderStops, routeStops)) {
       return response.status(409).json({
         error: 'You are no longer eligible for this route. Confirm availability, location, and trip capacity.'
       });
@@ -5808,6 +5858,7 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
     return response.status(409).json({ error: 'Another rider has already accepted this delivery.' });
   }
   const locationUpdatedAt = new Date(rider?.locationUpdatedAt || '').getTime();
+  const activeRiderStops = rider ? getActiveStoreDeliveriesForRider(rider.id) : [];
   const searchPoints = [
     { lat: stop.pickupLat, lng: stop.pickupLng },
     ...(offer.businessOrigin ? [offer.businessOrigin] : [])
@@ -5818,13 +5869,14 @@ app.post('/api/delivery-offers/:id/accept', requireUser, async (request, respons
   const isWithinOfferRadius = rider && searchPoints.some(point =>
     distanceInKilometers({ lat: rider.lat, lng: rider.lng }, point) <= offerRadiusKm
   );
-  if (!rider || rider.status !== 'ACTIVE' || rider.isAvailable !== true
+  if (!rider || rider.status !== 'ACTIVE'
+    || (rider.isAvailable !== true && activeRiderStops.length === 0)
     || rider.driverProfileComplete === false
     || !rider.isTracking || !validCoordinates(rider.lat, rider.lng)
     || !Number.isFinite(locationUpdatedAt) || now - locationUpdatedAt >= 90_000
     || (stop.requiredVehicleType
       && String(rider.vehicleType || '').toUpperCase() !== stop.requiredVehicleType)
-    || !riderCanAcceptStoreDeliveries(rider, [stop])
+    || !riderCanAcceptDeliveryRoute(rider, activeRiderStops, [stop])
     || !isWithinOfferRadius) {
     return response.status(409).json({
       error: 'You are no longer eligible for this offer. Confirm availability and live location, then check for another delivery.'

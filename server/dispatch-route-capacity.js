@@ -100,9 +100,14 @@ export function hasPendingOfferCapacity(pendingOfferCount) {
     && pendingOfferCount < MAX_PENDING_RIDER_OFFERS;
 }
 
-export function riderCanReceiveDeliveryOffer(profile, riderId, selectedRiderId = null) {
+export function riderCanReceiveDeliveryOffer(
+  profile,
+  riderId,
+  selectedRiderId = null,
+  activeDeliveryCount = 0
+) {
   return profile?.is_active === true
-    && (profile.is_available === true || riderId === selectedRiderId);
+    && (profile.is_available === true || activeDeliveryCount > 0 || riderId === selectedRiderId);
 }
 
 export function isRiderOfferUnexpired(offer, riderId, now = Date.now()) {
