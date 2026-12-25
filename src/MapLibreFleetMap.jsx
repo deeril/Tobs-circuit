@@ -455,7 +455,7 @@ export default function MapLibreFleetMap({
       if (isValidMapLocation(stop.pickupLat, stop.pickupLng)) {
         desiredMarkers.set(`pickup:${stop.id}`, {
           point: toMapLibrePoint(stop.pickupLat, stop.pickupLng),
-          title: `Pickup location · ${stop.pickupAddress || stop.name || 'Delivery'}`,
+          title: `Pickup location · ${stop.pickupAddress || 'Address unavailable'}`,
           className: 'maplibre-pickup-marker',
           text: 'Pickup location',
           icon: '📍'
@@ -474,7 +474,7 @@ export default function MapLibreFleetMap({
           : 'Dropoff';
         desiredMarkers.set(`destination:${stop.id}`, {
           point: toMapLibrePoint(stop.lat, stop.lng),
-          title: `${sequenceText} · ${stop.address || stop.name || 'Delivery'} · ${stop.dispatchStatus || stop.status || 'Pending'}`,
+          title: `${sequenceText} · ${stop.address || 'Address unavailable'} · ${stop.dispatchStatus || stop.status || 'Pending'}`,
           className: [
             'maplibre-destination-marker',
             stopOrder !== null ? 'maplibre-route-stop-marker' : '',
@@ -852,8 +852,9 @@ export default function MapLibreFleetMap({
         return (
           <div className="absolute bottom-3 left-3 z-10 max-w-[min(22rem,calc(100%-1.5rem))] rounded-xl bg-white/95 px-3 py-2 text-[10px] font-semibold text-slate-800 shadow">
             <p className="font-extrabold">
-              {selectedStop ? `Stop ${selectedStop.routeSequence || ''} · ` : 'Next destination · '}
-              {trackedStop.name || 'Active delivery'}
+              {selectedStop
+                ? `Stop ${selectedStop.routeSequence || selectedStop.routeOrder || ''}`.trim()
+                : 'Next destination'}
             </p>
             <p className="truncate">{trackedStop.address || 'Delivery address unavailable'}</p>
             <p>Status: {String(trackedStop.dispatchStatus || trackedStop.status || 'Pending').replaceAll('_', ' ')}</p>

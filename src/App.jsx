@@ -3086,6 +3086,10 @@ const [authError, setAuthError] = useState('');
 
   const useCurrentLocationForPickup = async () => {
     setPickupLocationError('');
+    if (!window.isSecureContext) {
+      setPickupLocationError('Location access requires HTTPS. Open the secure app URL and try again.');
+      return;
+    }
     if (!navigator.geolocation) {
       setPickupLocationError('Location access is not supported by this browser.');
       return;
@@ -3098,13 +3102,20 @@ const [authError, setAuthError] = useState('');
     }
     setPickupLocationLoading(true);
     try {
-      const position = await new Promise((resolve, reject) => {
+      const getPosition = enableHighAccuracy => new Promise((resolve, reject) => {
         navigator.geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          maximumAge: 5000,
-          timeout: 10000
+          enableHighAccuracy,
+          maximumAge: enableHighAccuracy ? 5000 : 60_000,
+          timeout: enableHighAccuracy ? 10_000 : 20_000
         });
       });
+      let position;
+      try {
+        position = await getPosition(true);
+      } catch (highAccuracyError) {
+        if (highAccuracyError?.code === 1) throw highAccuracyError;
+        position = await getPosition(false);
+      }
       const location = {
         lat: position.coords.latitude,
         lng: position.coords.longitude
@@ -3122,13 +3133,18 @@ const [authError, setAuthError] = useState('');
         setRouteOriginCoordinates(previous => ({ ...previous, [currentUser.id]: location }));
         return;
       }
-      const params = new URLSearchParams({
-        lat: String(location.lat),
-        lon: String(location.lng)
-      });
-      const result = await apiRequest(`/api/geocode/reverse?${params}`);
-      const address = getAddressSuggestionLabel(result.features?.[0]);
-      if (!address) throw new Error('No readable address was found for your location.');
+      const coordinatesLabel = `${location.lat.toFixed(6)}, ${location.lng.toFixed(6)}`;
+      let address = coordinatesLabel;
+      try {
+        const params = new URLSearchParams({
+          lat: String(location.lat),
+          lon: String(location.lng)
+        });
+        const result = await apiRequest(`/api/geocode/reverse?${params}`);
+        address = getAddressSuggestionLabel(result.features?.[0]) || coordinatesLabel;
+      } catch (addressError) {
+        console.warn('Could not reverse-geocode the pickup location:', addressError);
+      }
 
       setCurrentLocationPoint(location);
       setNewStopForm(previous => ({
@@ -3141,11 +3157,11 @@ const [authError, setAuthError] = useState('');
       setRouteOriginCoordinates(previous => ({ ...previous, [currentUser.id]: location }));
     } catch (error) {
       console.error('Could not set the pickup to the current location:', error);
-      setPickupLocationError(
-        error.code === 1
-          ? 'Location permission was denied. Allow location access or enter the pickup address.'
-          : `Could not find your current address: ${error.message}`
-      );
+      setPickupLocationError(error.code === 1
+        ? 'Location permission was denied. Allow location access in browser settings, then try again.'
+        : error.code === 3
+          ? 'Your location is taking too long to arrive. Move near a window or outdoors and try again.'
+          : `Could not get your current location: ${error.message || 'Location is unavailable.'}`);
     } finally {
       setPickupLocationLoading(false);
     }
@@ -3976,16 +3992,35 @@ const [authError, setAuthError] = useState('');
           }
         );
       };
-      try {
-        startLocationWatch(true);
-      } catch (error) {
-        console.error('Could not start GPS tracking:', error);
-        setIsGpsActive(false);
-        setGpsStatus('Location unavailable');
-        setGpsErrorMessage(error instanceof Error && error.message
-          ? `GPS tracking could not start: ${error.message}`
-          : 'GPS tracking could not start. Check your browser location settings and try again.');
-      }
+      const getInitialPosition = enableHighAccuracy => new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy,
+          timeout: enableHighAccuracy ? 15_000 : 25_000,
+          maximumAge: enableHighAccuracy ? 5_000 : 60_000
+        });
+      });
+      getInitialPosition(true)
+        .catch(error => {
+          if (error?.code === 1) throw error;
+          setGpsStatus('Trying network location');
+          setGpsErrorMessage('GPS is unavailable. Trying your phone’s lower-power location service.');
+          return getInitialPosition(false);
+        })
+        .then(initialPosition => {
+          handlePosition(initialPosition);
+          startLocationWatch(initialPosition.coords.accuracy > 100 ? false : true);
+        })
+        .catch(error => {
+          console.error('Could not start rider GPS tracking:', error);
+          const locationFailure = getGeolocationFailure(error);
+          setGpsStatus(locationFailure.status);
+          setGpsErrorMessage(locationFailure.message);
+          setRiderLiveLocationPreference(currentUser?.id, false);
+          setIsGpsActive(false);
+          gpsPositionRef.current = null;
+          setGpsPos(null);
+          setGpsSpeed(0);
+        });
     }
 
   };
@@ -4066,6 +4101,10 @@ const [authError, setAuthError] = useState('');
   };
 
   const setRouteOriginToCurrentLocation = () => {
+    if (!window.isSecureContext) {
+      alert('Location pinning requires HTTPS. Open the secure app URL and try again.');
+      return;
+    }
     if (!navigator.geolocation) {
       alert('Geolocation is not supported by your browser.');
       return;
@@ -4079,53 +4118,66 @@ const [authError, setAuthError] = useState('');
     if (!userId) return;
     let hasReceivedPosition = false;
     let hasResolvedAddress = false;
+    const applyPosition = position => {
+      hasReceivedPosition = true;
+      const location = { lat: position.coords.latitude, lng: position.coords.longitude };
+      const coordinatesLabel = `${location.lat.toFixed(6)}, ${location.lng.toFixed(6)}`;
+      setRouteOriginCoordinates(prev => ({ ...prev, [userId]: location }));
+      setCurrentLocationPoint(location);
+      setRouteOrigins(prev => ({ ...prev, [userId]: coordinatesLabel }));
 
-    routeOriginWatchIdRef.current = navigator.geolocation.watchPosition(
-      position => {
-        hasReceivedPosition = true;
-        const location = { lat: position.coords.latitude, lng: position.coords.longitude };
-        setRouteOriginCoordinates(prev => ({ ...prev, [userId]: location }));
-        setCurrentLocationPoint(location);
+      const now = Date.now();
+      if (now - lastRouteOriginGeocodeRef.current < 30_000) return;
+      lastRouteOriginGeocodeRef.current = now;
+      if (isPreviewSession) {
+        setRouteOrigins(prev => ({ ...prev, [userId]: 'Current location (preview)' }));
+        return;
+      }
+      const lookupId = ++routeOriginLookupRef.current;
+      setRouteOrigins(prev => ({ ...prev, [userId]: 'Finding address...' }));
 
-        const now = Date.now();
-        if (now - lastRouteOriginGeocodeRef.current < 30_000) return;
-        lastRouteOriginGeocodeRef.current = now;
-        if (isPreviewSession) {
-          setRouteOrigins(prev => ({ ...prev, [userId]: 'Current location (preview)' }));
-          return;
-        }
-        const lookupId = ++routeOriginLookupRef.current;
-        if (!hasResolvedAddress) {
-          setRouteOrigins(prev => ({ ...prev, [userId]: 'Finding address...' }));
-        }
-
-        const params = new URLSearchParams({ lat: String(location.lat), lon: String(location.lng) });
-        apiRequest(`/api/geocode/reverse?${params}`)
-          .then(data => {
-            const address = getAddressSuggestionLabel(data.features?.[0]);
-            if (!address) throw new Error('No address was found for the current coordinates.');
-            if (!address) throw new Error('The address lookup returned no readable address.');
-            if (routeOriginLookupRef.current === lookupId) {
-              hasResolvedAddress = true;
-              setRouteOrigins(prev => ({ ...prev, [userId]: address }));
-            }
-          })
-          .catch(error => {
-            if (routeOriginLookupRef.current !== lookupId) return;
-            console.error('Unable to find an address for the current location:', error);
-            if (!hasResolvedAddress) {
-              setRouteOrigins(prev => ({ ...prev, [userId]: 'Current location (address unavailable)' }));
-            }
-          });
-      },
-      error => {
-        console.error('Unable to follow current location:', error);
+      const params = new URLSearchParams({ lat: String(location.lat), lon: String(location.lng) });
+      apiRequest(`/api/geocode/reverse?${params}`)
+        .then(data => {
+          const address = getAddressSuggestionLabel(data.features?.[0]);
+          if (!address) throw new Error('No address was found for the current coordinates.');
+          if (routeOriginLookupRef.current === lookupId) {
+            hasResolvedAddress = true;
+            setRouteOrigins(prev => ({ ...prev, [userId]: address }));
+          }
+        })
+        .catch(error => {
+          if (routeOriginLookupRef.current !== lookupId) return;
+          console.warn('Unable to find an address for the pinned location:', error);
+          if (!hasResolvedAddress) {
+            setRouteOrigins(prev => ({ ...prev, [userId]: coordinatesLabel }));
+          }
+        });
+    };
+    const getPosition = enableHighAccuracy => new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, {
+        enableHighAccuracy,
+        maximumAge: enableHighAccuracy ? 5000 : 60_000,
+        timeout: enableHighAccuracy ? 10_000 : 20_000
+      });
+    });
+    getPosition(true)
+      .catch(error => {
+        if (error?.code === 1) throw error;
+        return getPosition(false);
+      })
+      .then(applyPosition)
+      .catch(error => {
+        console.error('Unable to pin current location:', error);
         if (!hasReceivedPosition) {
-          alert('Could not get your current location. Allow location access or enter coordinates.');
+          const message = error?.code === 1
+            ? 'Location permission was denied. Allow location access in browser settings, then try again.'
+            : error?.code === 3
+              ? 'Your location is taking too long to arrive. Move near a window or outdoors and try again.'
+              : 'Could not get your current location. Check Location Services and try again.';
+          alert(message);
         }
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
-    );
+      });
   };
 
   const getStopDestination = (stop) => {
@@ -6961,6 +7013,22 @@ const [authError, setAuthError] = useState('');
       </>
       ))}
       </>
+      )}
+
+      {!showDeliveryMap && bookingStop
+        && ['SEARCHING', 'MATCHED', 'RIDERS', 'CHAT', 'RIDER_CHAT'].includes(activeDeliveryBookingStep) && (
+        <button
+          type="button"
+          onClick={() => {
+            setShowDeliveryMap(true);
+            setDeliveryBookingSheetExpanded(true);
+            setMapExpanded(true);
+          }}
+          className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-4 z-[55] flex items-center gap-2 rounded-full bg-violet-700 px-4 py-3 text-sm font-extrabold text-white shadow-xl hover:bg-violet-800"
+        >
+          <Search className="h-4 w-4" aria-hidden="true" />
+          {activeDeliveryBookingStep === 'SEARCHING' ? 'Return to rider search' : 'Open rider menu'}
+        </button>
       )}
 
       {showDeliveryMap && isDropLagSendFlow && (

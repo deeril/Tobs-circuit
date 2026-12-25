@@ -283,7 +283,7 @@ export default function MobileDispatchRouteUi({
                     {isCompleted ? <Check aria-label={`Stop ${stopNumber} completed`} /> : stopNumber}
                   </span>
                   <span className="mobile-dispatch-stop-copy">
-                    <strong>{stop.name || `Delivery ${stopNumber}`}</strong>
+                    <strong>{`Stop ${stopNumber}`}</strong>
                     <small>{stop.address || 'Address not provided'}</small>
                     <span>
                       {stop.recipientName || stop.receiverName || stop.recipient || ''}
