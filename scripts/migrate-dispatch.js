@@ -52,6 +52,18 @@ export const migrations = [
     columns: [['delivery_messages', 'client_message_id']]
   },
   {
+    id: '20261110_04',
+    file: '20261110_04_public_driver_marketplace_and_pricing.sql',
+    tables: ['platform_pricing_rules'],
+    columns: [
+      ['rider_dispatch_profiles', 'zone_id'],
+      ['dispatch_deliveries', 'estimated_price_ngn'],
+      ['dispatch_deliveries', 'pricing_rule_version'],
+      ['dispatch_deliveries', 'route_distance_km'],
+      ['dispatch_deliveries', 'route_duration_minutes']
+    ]
+  },
+  {
     id: '20261127_01',
     file: '20261127_01_enable_same_business_multi_stop_trips.sql',
     tables: [],

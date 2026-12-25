@@ -80,6 +80,26 @@ test('delivery verification migration is registered and transaction-wrapped', as
   assert.match(extractMigrationBody(sql, migration.id), /CREATE TABLE delivery_verification_codes/);
 });
 
+test('public marketplace pricing migration is registered and transaction-wrapped', async () => {
+  const migration = migrations.find(item => item.id === '20261110_04');
+  assert.deepEqual(migration, {
+    id: '20261110_04',
+    file: '20261110_04_public_driver_marketplace_and_pricing.sql',
+    tables: ['platform_pricing_rules'],
+    columns: [
+      ['rider_dispatch_profiles', 'zone_id'],
+      ['dispatch_deliveries', 'estimated_price_ngn'],
+      ['dispatch_deliveries', 'pricing_rule_version'],
+      ['dispatch_deliveries', 'route_distance_km'],
+      ['dispatch_deliveries', 'route_duration_minutes']
+    ]
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  const body = extractMigrationBody(sql, migration.id);
+  assert.match(body, /CREATE TABLE platform_pricing_rules/);
+  assert.match(body, /ADD COLUMN estimated_price_ngn NUMERIC/);
+});
+
 test('delivery code encryption migration is registered and transaction-wrapped', async () => {
   const migration = migrations.find(item => item.id === '20261127_04');
   assert.deepEqual(migration, {
@@ -164,6 +184,7 @@ test('dispatch migration files have supported transaction wrappers', async () =>
     '20261109_01_dispatch_foundation.sql',
     '20261109_02_dispatch_batches_and_communications.sql',
     '20261110_03_dispatch_calls_and_message_idempotency.sql',
+    '20261110_04_public_driver_marketplace_and_pricing.sql',
     '20261127_01_enable_same_business_multi_stop_trips.sql',
     '20261127_02_allow_zero_package_multi_stop_waypoints.sql',
     '20261127_03_delivery_verification_codes.sql',
