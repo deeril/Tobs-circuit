@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, Expand, Mic, MicOff, Minimize2, Phone, PhoneOff } from 'lucide-react';
+import { ChevronLeft, Expand, Mic, MicOff, Minimize2, Phone, PhoneOff, Volume2 } from 'lucide-react';
 import brandLogo from './assets/droplag-logo.png';
 import { startCallRingingTone, unlockNotificationAudio } from './notification-sounds.js';
 import { createRealtimeSocket } from './realtime-socket.js';
@@ -29,6 +29,13 @@ export default function DispatchCallControls({
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [muted, setMuted] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(false);
+  const [speakerSupported] = useState(() => (
+    typeof navigator !== 'undefined'
+    && typeof navigator.mediaDevices?.selectAudioOutput === 'function'
+    && typeof HTMLMediaElement !== 'undefined'
+    && typeof HTMLMediaElement.prototype.setSinkId === 'function'
+  ));
   const [socketConnected, setSocketConnected] = useState(false);
   const [callScreenOpen, setCallScreenOpen] = useState(false);
   const [callMinimized, setCallMinimized] = useState(false);
@@ -159,6 +166,12 @@ export default function DispatchCallControls({
     streamRef.current = null;
     pendingSignalsRef.current = [];
     setMuted(false);
+    setSpeakerEnabled(false);
+    if (typeof remoteAudioRef.current?.setSinkId === 'function') {
+      remoteAudioRef.current.setSinkId('default').catch(outputError => {
+        console.warn('Could not restore the default call audio output:', outputError);
+      });
+    }
   }, []);
 
   const setCurrentCall = useCallback(call => {
@@ -514,6 +527,25 @@ export default function DispatchCallControls({
     setMuted(nextMuted);
   };
 
+  const chooseSpeakerOutput = async () => {
+    const audio = remoteAudioRef.current;
+    if (!audio || !speakerSupported) return;
+    try {
+      if (speakerEnabled) {
+        await audio.setSinkId('default');
+        setSpeakerEnabled(false);
+        return;
+      }
+      const output = await navigator.mediaDevices.selectAudioOutput();
+      await audio.setSinkId(output.deviceId);
+      setSpeakerEnabled(true);
+    } catch (outputError) {
+      if (outputError.name === 'AbortError') return;
+      console.error('Could not select the call audio output:', outputError);
+      setError('Could not change the call audio output. Try again.');
+    }
+  };
+
   const resetIncomingSwipe = () => {
     swipeDragRef.current = { dragging: false, startX: 0, offsetX: 0 };
     if (swipeThumbRef.current) {
@@ -777,6 +809,20 @@ export default function DispatchCallControls({
                       >
                         {muted ? <MicOff size={20} aria-hidden="true" /> : <Mic size={20} aria-hidden="true" />}
                         <span>{muted ? 'Muted' : 'Mute'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={speakerEnabled ? 'is-selected' : ''}
+                        onClick={chooseSpeakerOutput}
+                        aria-pressed={speakerEnabled}
+                        aria-label={speakerEnabled ? 'Use default call audio output' : 'Choose speaker audio output'}
+                        title={speakerSupported
+                          ? 'Choose the speaker or another audio output for this call'
+                          : 'Speaker routing is not supported by this browser'}
+                        disabled={!speakerSupported}
+                      >
+                        <Volume2 size={20} aria-hidden="true" />
+                        <span>{speakerEnabled ? 'Speaker on' : 'Speaker'}</span>
                       </button>
                       <button type="button" onClick={minimizeCall} aria-label="Minimize call">
                         <Minimize2 size={20} aria-hidden="true" />

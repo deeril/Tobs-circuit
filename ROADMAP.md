@@ -47,6 +47,7 @@ Definition of done:
 ## Sprint 2 — Core delivery flow confidence
 
 - [ ] Add an end-to-end test for the full delivery lifecycle using a disposable database.
+- [x] Let admins refresh nearby available-rider results between deliveries and choose from all fresh candidates instead of defaulting to the active rider.
 - [ ] Cover concurrent offer acceptance, expiry, rejection, cancellation, reassignment, and stale GPS.
 - [ ] Add audit records for assignment, pickup, proof, completion, cancellation, and reassignment events.
 - [ ] Validate weak-network retry and idempotency behaviour under simulated failures.

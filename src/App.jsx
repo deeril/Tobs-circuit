@@ -19,6 +19,7 @@ import driverTermsText from './driver-terms.md?raw';
 import { applyBusinessRiderLocation } from './dispatch-map-state.js';
 import { getHistoryRiderId } from './history-rider.js';
 import { getRiderTrackingStop } from './history-tracking.js';
+import { filterRiderDirectory } from './rider-directory.js';
 import { googleMapsDirectionsUrl } from './map-navigation.js';
 import { fetchWithRetry } from './api-fetch.js';
 import {
@@ -1462,7 +1463,7 @@ const [authError, setAuthError] = useState('');
   const [selectedBookingRiderId, setSelectedBookingRiderId] = useState('');
   const [selectedRiderChatDeliveryId, setSelectedRiderChatDeliveryId] = useState('');
   const [selectedBookingRiderRouteStopId, setSelectedBookingRiderRouteStopId] = useState('');
-  const [riderDirectoryFilter, setRiderDirectoryFilter] = useState('OUT_FOR_DELIVERY');
+  const [riderDirectoryFilter, setRiderDirectoryFilter] = useState('AVAILABLE');
   const deliverySheetPointerYRef = useRef(null);
   const [deliveryOfferError, setDeliveryOfferError] = useState('');
   const [creatingDelivery, setCreatingDelivery] = useState(false);
@@ -1472,6 +1473,8 @@ const [authError, setAuthError] = useState('');
   const [dispatchMapRiders, setDispatchMapRiders] = useState([]);
   const [dispatchMapError, setDispatchMapError] = useState('');
   const [marketplaceResult, setMarketplaceResult] = useState({ key: '', drivers: [] });
+  const [marketplaceRefreshNonce, setMarketplaceRefreshNonce] = useState(0);
+  const [isRefreshingMarketplace, setIsRefreshingMarketplace] = useState(false);
   const [routeSequenceSaving, setRouteSequenceSaving] = useState(false);
   const [routeSequenceSummary, setRouteSequenceSummary] = useState(null);
   const [deliverySearchFeedback, setDeliverySearchFeedback] = useState(null);
@@ -1712,10 +1715,17 @@ const [authError, setAuthError] = useState('');
           key: marketplaceResultKey,
           drivers: Array.isArray(drivers) ? drivers : []
         });
+        setDeliveryOfferError(currentError =>
+          currentError.startsWith('Available riders could not be refreshed:') ? '' : currentError
+        );
       } catch (error) {
         console.error('Could not refresh nearby marketplace drivers:', error);
+        if (!cancelled) {
+          setDeliveryOfferError(`Available riders could not be refreshed: ${error.message}`);
+        }
       } finally {
         refreshing = false;
+        if (!cancelled) setIsRefreshingMarketplace(false);
       }
     };
     refreshMarketplace();
@@ -1728,7 +1738,7 @@ const [authError, setAuthError] = useState('');
     };
   }, [
     currentUser?.id, currentUser?.role, isPreviewSession, marketplaceQueryString,
-    marketplaceResultKey
+    marketplaceResultKey, marketplaceRefreshNonce
   ]);
   useEffect(() => {
     if (currentUser?.role !== 'DRIVER' || currentUser.driverProfileComplete !== true || isPreviewSession) return;
@@ -1913,10 +1923,22 @@ const [authError, setAuthError] = useState('');
       };
     });
   }, [bookingRiders, stops]);
+  const nearbyAvailableRiderIds = useMemo(() => new Set(
+    nearbyAvailableRiders
+      .filter(rider => rider.isAvailable === true)
+      .map(rider => rider.id)
+  ), [nearbyAvailableRiders]);
   const ridersOutForDelivery = bookingRiderSummaries.filter(rider => rider.isOutForDelivery);
-  const visibleBookingRiders = riderDirectoryFilter === 'OUT_FOR_DELIVERY'
-    ? ridersOutForDelivery
-    : bookingRiderSummaries;
+  const availableBookingRiders = filterRiderDirectory(
+    bookingRiderSummaries,
+    'AVAILABLE',
+    nearbyAvailableRiderIds
+  );
+  const visibleBookingRiders = filterRiderDirectory(
+    bookingRiderSummaries,
+    riderDirectoryFilter,
+    nearbyAvailableRiderIds
+  );
   const selectedBookingRider = bookingRiderSummaries.find(rider => rider.id === selectedBookingRiderId);
   const selectedBookingRiderRouteStop = selectedBookingRider?.allDeliveryStops.find(stop =>
     stop.id === selectedBookingRiderRouteStopId
@@ -8071,12 +8093,38 @@ const [authError, setAuthError] = useState('');
 
             {activeDeliveryBookingStep === 'RIDERS' && !selectedBookingRider && (
               <div className="space-y-3">
-                <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1" role="group" aria-label="Filter rider list">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-500">Search results update from the riders’ latest shared locations.</p>
+                  <button
+                    type="button"
+                    disabled={isRefreshingMarketplace || !marketplaceQueryString || isPreviewSession}
+                    onClick={() => {
+                      setIsRefreshingMarketplace(true);
+                      setMarketplaceRefreshNonce(value => value + 1);
+                    }}
+                    className="shrink-0 rounded-lg border border-violet-200 px-3 py-2 text-xs font-bold text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                  >
+                    {isRefreshingMarketplace ? 'Searching…' : 'Search again'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 rounded-xl bg-slate-100 p-1" role="group" aria-label="Filter rider list">
+                  <button
+                    type="button"
+                    aria-pressed={riderDirectoryFilter === 'AVAILABLE'}
+                    onClick={() => setRiderDirectoryFilter('AVAILABLE')}
+                    className={`rounded-lg px-1 py-2 text-[10px] font-bold ${
+                      riderDirectoryFilter === 'AVAILABLE'
+                        ? 'bg-white text-violet-800 shadow-sm'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Available ({availableBookingRiders.length})
+                  </button>
                   <button
                     type="button"
                     aria-pressed={riderDirectoryFilter === 'OUT_FOR_DELIVERY'}
                     onClick={() => setRiderDirectoryFilter('OUT_FOR_DELIVERY')}
-                    className={`rounded-lg px-2 py-2 text-xs font-bold ${
+                    className={`rounded-lg px-1 py-2 text-[10px] font-bold ${
                       riderDirectoryFilter === 'OUT_FOR_DELIVERY'
                         ? 'bg-white text-violet-800 shadow-sm'
                         : 'text-slate-600'
@@ -8088,7 +8136,7 @@ const [authError, setAuthError] = useState('');
                     type="button"
                     aria-pressed={riderDirectoryFilter === 'ALL'}
                     onClick={() => setRiderDirectoryFilter('ALL')}
-                    className={`rounded-lg px-2 py-2 text-xs font-bold ${
+                    className={`rounded-lg px-1 py-2 text-[10px] font-bold ${
                       riderDirectoryFilter === 'ALL'
                         ? 'bg-white text-violet-800 shadow-sm'
                         : 'text-slate-600'
@@ -8099,9 +8147,11 @@ const [authError, setAuthError] = useState('');
                 </div>
                 {visibleBookingRiders.length === 0 && (
                   <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-600">
-                    {riderDirectoryFilter === 'OUT_FOR_DELIVERY'
-                      ? 'No riders are currently out on active deliveries. Check All riders to view the rider roster.'
-                      : 'No rider profiles are available yet.'}
+                    {riderDirectoryFilter === 'AVAILABLE'
+                      ? 'No fresh, available riders are nearby. Search again to check their latest locations, or view All riders.'
+                      : riderDirectoryFilter === 'OUT_FOR_DELIVERY'
+                        ? 'No riders are currently out on active deliveries. Check All riders to view the rider roster.'
+                        : 'No rider profiles are available yet.'}
                   </p>
                 )}
                 {visibleBookingRiders.map(rider => (

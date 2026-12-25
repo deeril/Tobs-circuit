@@ -5381,6 +5381,11 @@ textarea {
   background: rgb(255 255 255 / 14%);
 }
 
+.dispatch-call-controls button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .dispatch-call-controls button.is-selected,
 .dispatch-call-mini-mute.is-selected {
   border-color: rgb(251 191 36 / 40%);
