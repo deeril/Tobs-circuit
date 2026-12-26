@@ -1138,6 +1138,8 @@ function RiderDashboard({
 
       <NotificationSoundSettings
         idPrefix="rider"
+        request={request}
+        userId={currentUser.id}
         soundId={notificationSoundId}
         onSoundChange={nextSound => {
           setNotificationSoundId(nextSound);

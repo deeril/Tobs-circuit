@@ -17,6 +17,12 @@ const {
 } = await import('../server.js');
 
 describe('server route registration', () => {
+  it('falls back to public STUN when temporary TURN credentials fail', () => {
+    const serverSource = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+    assert.match(serverSource, /Temporary TURN credentials are unavailable; using public STUN fallback/);
+    assert.match(serverSource, /stun:stun\.l\.google\.com:19302/);
+  });
+
   it('does not include outbound SMS sends in server flows', () => {
     const serverSource = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
     assert.doesNotMatch(serverSource, /sendTermiiSms|sendDeliveryStatusUpdates|smsSent:\s*true/);
@@ -40,7 +46,14 @@ describe('server route registration', () => {
     assert.ok(routes.includes('POST /api/stops/:id/proof'));
     assert.ok(routes.includes('POST /api/stops/:id/history-rider'));
     assert.ok(routes.includes('POST /api/auth/register-driver'));
+    assert.ok(routes.includes('POST /api/auth/register-passenger'));
     assert.ok(routes.includes('POST /api/auth/google'));
+    assert.ok(routes.includes('GET /api/ride-pricing/rules'));
+    assert.ok(routes.includes('PUT /api/ride-pricing/rules'));
+    assert.ok(routes.includes('POST /api/passenger-trips/estimate'));
+    assert.ok(routes.includes('GET /api/passenger-trips'));
+    assert.ok(routes.includes('POST /api/passenger-trips'));
+    assert.ok(routes.includes('POST /api/passenger-trips/:id/cancel'));
     assert.ok(routes.includes('GET /api/users/me/driver-application'));
     assert.ok(routes.includes('PUT /api/users/me/driver-application'));
     assert.ok(routes.includes('GET /api/users/me/payout'));

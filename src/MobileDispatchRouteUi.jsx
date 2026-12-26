@@ -146,6 +146,7 @@ export default function MobileDispatchRouteUi({
       <button
         type="button"
         className="mobile-dispatch-map-toggle"
+        aria-pressed={mapExpanded}
         aria-label={mapExpanded ? 'Return to route' : 'Expand map'}
         onClick={onToggleMap}
       >

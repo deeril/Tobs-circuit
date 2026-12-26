@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createServer } from 'node:http';
 import pg from 'pg';
+import { sendNotification as sendWebPushNotification, setVapidDetails } from 'web-push';
 import { Server } from 'socket.io';
 import {
   cellsWithinRadius,
@@ -55,6 +56,8 @@ import { sendTermiiEmail } from './server/termii-email.js';
 import { verifyGoogleCredential } from './server/google-auth.js';
 import { uploadDeliveryProofToGoogleDrive } from './server/google-drive.js';
 import { estimateDeliveryPrice, validatePricingRules } from './server/pricing.js';
+import { assertPassengerTripTransition } from './server/passenger-trips.js';
+import { getWebPushConfig, parseWebPushSubscription } from './server/web-push.js';
 import {
   createRealtimeEventBus,
   DISCONNECT_REALTIME_ROOM_EVENT
@@ -72,6 +75,14 @@ const usesDatabase = Boolean(process.env.VERCEL || databaseUrl || isProduction);
 const databasePool = usesDatabase && databaseUrl
   ? new pg.Pool({ connectionString: databaseUrl, max: 1, idleTimeoutMillis: 10_000 })
   : null;
+const webPushConfig = getWebPushConfig(process.env);
+if (webPushConfig.enabled) {
+  setVapidDetails(
+    webPushConfig.subject,
+    webPushConfig.publicKey,
+    webPushConfig.privateKey
+  );
+}
 const sessionCookie = 'tobs_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const REMEMBERED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -226,6 +237,58 @@ function notifyRealtimeRoom(room, event, payload, client) {
   emitRealtimeEvent(room, event, payload, client).catch(error => {
     console.error(`Could not publish realtime event "${event}" to "${room}":`, error);
   });
+}
+
+async function sendMessageBrowserPush(recipientId, message) {
+  await sendBrowserPush(recipientId, {
+    type: 'NEW_MESSAGE',
+    title: 'New message',
+    body: 'Open DropLag to view your message.',
+    tag: `message-${message.message_id || message.client_message_id || crypto.randomUUID()}`
+  });
+}
+
+async function sendBrowserPush(
+  recipientId,
+  notification,
+  client = databaseRequestClient || databasePool
+) {
+  if (!webPushConfig.enabled || !client) return;
+  try {
+    const { rows } = await client.query(`
+      SELECT endpoint, p256dh, auth
+      FROM web_push_subscriptions
+      WHERE user_id = $1
+    `, [recipientId]);
+    const payload = JSON.stringify({
+      title: notification.title,
+      body: notification.body,
+      tag: notification.tag,
+      url: notification.url || './'
+    });
+    await Promise.all(rows.map(async subscription => {
+      try {
+        await sendWebPushNotification({
+          endpoint: subscription.endpoint,
+          keys: { p256dh: subscription.p256dh, auth: subscription.auth }
+        }, payload, {
+          TTL: notification.type === 'INCOMING_CALL' ? 60 : 300,
+          urgency: notification.type === 'INCOMING_CALL' ? 'high' : 'normal'
+        });
+      } catch (error) {
+        if ([404, 410].includes(error.statusCode)) {
+          await client.query(
+            'DELETE FROM web_push_subscriptions WHERE user_id = $1 AND endpoint = $2',
+            [recipientId, subscription.endpoint]
+          );
+          return;
+        }
+        console.error(`Could not send a browser push notification to ${recipientId}:`, error);
+      }
+    }));
+  } catch (error) {
+    console.error(`Could not load browser push subscriptions for ${recipientId}:`, error);
+  }
 }
 
 function disconnectRealtimeRoom(room) {
@@ -441,7 +504,12 @@ function persistentApiState(request, response, next) {
                   AND column_name IN ('code_ciphertext', 'code_iv', 'code_auth_tag')
               ) AS delivery_code_encryption_ready,
               to_regclass('public.superadmin_driver_messages') IS NOT NULL AS driver_messages_ready,
-              to_regclass('public.business_driver_messages') IS NOT NULL AS business_driver_messages_ready
+              to_regclass('public.business_driver_messages') IS NOT NULL AS business_driver_messages_ready,
+              to_regclass('public.passenger_trips') IS NOT NULL
+                AND to_regclass('public.passenger_trip_events') IS NOT NULL
+                AND to_regclass('public.passenger_ride_pricing_rules') IS NOT NULL
+                AS passenger_trip_schema_ready,
+              to_regclass('public.web_push_subscriptions') IS NOT NULL AS web_push_ready
         `);
         request.dispatchSchemaReady = dispatchSchema.rows[0]?.ready === true;
         request.deliveryMessagingReady = dispatchSchema.rows[0]?.messaging_ready === true;
@@ -450,6 +518,8 @@ function persistentApiState(request, response, next) {
         request.deliveryCodeEncryptionReady = dispatchSchema.rows[0]?.delivery_code_encryption_ready === true;
         request.driverMessagesReady = dispatchSchema.rows[0]?.driver_messages_ready === true;
         request.businessDriverMessagesReady = dispatchSchema.rows[0]?.business_driver_messages_ready === true;
+        request.passengerTripSchemaReady = dispatchSchema.rows[0]?.passenger_trip_schema_ready === true;
+        request.webPushReady = dispatchSchema.rows[0]?.web_push_ready === true;
         databaseRequestClient = client;
         databaseStoreDirty = false;
         let responseEnding = false;
@@ -759,9 +829,22 @@ function csrfProtection(request, response, next) {
   return next();
 }
 
+function requirePassenger(request, response, next) {
+  const user = sessionUser(request);
+  if (!user) return response.status(401).json({ error: 'Please sign in to continue.' });
+  if (user.role !== 'PASSENGER') {
+    return response.status(403).json({ error: 'Only passenger accounts can access ride booking.' });
+  }
+  request.user = user;
+  return next();
+}
+
 function requireUser(request, response, next) {
   const user = sessionUser(request);
   if (!user) return response.status(401).json({ error: 'Please sign in to continue.' });
+  if (user.role === 'PASSENGER') {
+    return response.status(403).json({ error: 'Passenger accounts cannot access dispatch operations.' });
+  }
   if (user.role === 'DRIVER' && user.status !== 'ACTIVE') {
     return response.status(403).json({ error: 'Your driver account is awaiting approval or is no longer active.' });
   }
@@ -956,7 +1039,7 @@ function signPricingQuote(payload) {
   return `${encoded}.${signature}`;
 }
 
-function verifyPricingQuote(token, businessId) {
+function verifyPricingQuote(token, ownerId, ownerField = 'businessId') {
   if (typeof token !== 'string' || token.length > 2048) return null;
   const [encoded, signature, ...rest] = token.split('.');
   if (!encoded || !signature || rest.length) return null;
@@ -970,7 +1053,7 @@ function verifyPricingQuote(token, businessId) {
   if (!safeEqualText(signature, expected)) return null;
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-    if (payload.businessId !== businessId || !Number.isFinite(payload.expiresAt)
+    if (payload[ownerField] !== ownerId || !Number.isFinite(payload.expiresAt)
       || payload.expiresAt <= Date.now() || !Number.isFinite(payload.price)
       || !Number.isFinite(payload.distanceKm) || !Number.isFinite(payload.durationMinutes)
       || !Number.isInteger(payload.ruleVersion)) return null;
@@ -1076,6 +1159,24 @@ function notifyStoreRidersOfferTaken(riderIds, deliveryId, winningRiderId, busin
   }
 }
 
+async function notifyStoreRidersOfOffer(riderIds, deliveryId, offerId, businessName, stopCount = 1) {
+  for (const riderId of new Set(riderIds)) {
+    const payload = { offerId, deliveryId, businessName, stopCount };
+    addStoreDispatchNotification(riderId, deliveryId, 'OFFER_RECEIVED', {
+      offerId,
+      businessName,
+      stopCount
+    });
+    notifyRealtimeRoom(`user:${riderId}`, 'dispatch:offer:incoming', payload);
+    await sendBrowserPush(riderId, {
+      type: 'OFFER_RECEIVED',
+      title: 'New delivery offer',
+      body: `${businessName} sent you a delivery offer.`,
+      tag: `offer-${offerId}`
+    });
+  }
+}
+
 async function notifyDeliveryParticipants(client, deliveryId, notificationType, payload = {}) {
   const { rows } = await client.query(`
     SELECT delivery.business_id, assignment.rider_id
@@ -1109,6 +1210,19 @@ async function notifyRiderOfOffer(client, riderId, deliveryId, offerId, business
     deliveryId,
     JSON.stringify({ offerId, businessName, stopCount })
   ]);
+  const notification = {
+    type: 'OFFER_RECEIVED',
+    title: 'New delivery offer',
+    body: `${businessName} sent you a delivery offer.`,
+    tag: `offer-${offerId}`
+  };
+  notifyRealtimeRoom(`user:${riderId}`, 'dispatch:offer:incoming', {
+    offerId,
+    deliveryId,
+    businessName,
+    stopCount
+  }, client);
+  await sendBrowserPush(riderId, notification, client);
 }
 
 async function notifyRidersOfferTaken(client, riderIds, deliveryId, winningRiderId, businessName) {
@@ -1969,6 +2083,81 @@ app.use((request, response, next) => {
 });
 app.use('/api', csrfProtection);
 
+app.get('/api/push/config', requireUser, rateLimit({ limit: 30 }), (request, response) => {
+  const enabled = webPushConfig.enabled && request.webPushReady === true;
+  response.setHeader('Cache-Control', 'private, no-store');
+  return response.json({
+    enabled,
+    publicKey: enabled ? webPushConfig.publicKey : ''
+  });
+});
+
+app.post('/api/push/subscriptions', requireUser, rateLimit({ limit: 20 }), async (request, response) => {
+  if (!webPushConfig.enabled || !request.webPushReady) {
+    return response.status(503).json({ error: 'Background browser notifications are not configured on this server.' });
+  }
+  let subscription;
+  try {
+    subscription = parseWebPushSubscription(request.body);
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+  try {
+    await databaseRequestClient.query(`
+      INSERT INTO web_push_subscriptions
+        (subscription_id, user_id, endpoint, p256dh, auth)
+      VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT (endpoint) DO UPDATE SET
+        user_id = EXCLUDED.user_id,
+        p256dh = EXCLUDED.p256dh,
+        auth = EXCLUDED.auth,
+        updated_at = NOW()
+    `, [
+      crypto.randomUUID(),
+      request.user.id,
+      subscription.endpoint,
+      subscription.p256dh,
+      subscription.auth
+    ]);
+    await databaseRequestClient.query(`
+      DELETE FROM web_push_subscriptions
+      WHERE subscription_id IN (
+        SELECT subscription_id
+        FROM web_push_subscriptions
+        WHERE user_id = $1
+        ORDER BY updated_at DESC
+        OFFSET 10
+      )
+    `, [request.user.id]);
+    return response.status(201).json({ ok: true });
+  } catch (error) {
+    console.error('Could not save an authenticated browser push subscription:', error);
+    return response.status(503).json({ error: 'Browser notifications could not be enabled.' });
+  }
+});
+
+app.delete('/api/push/subscriptions', requireUser, rateLimit({ limit: 20 }), async (request, response) => {
+  if (!request.webPushReady) {
+    return response.status(503).json({ error: 'Browser notification subscriptions are unavailable.' });
+  }
+  let subscription;
+  try {
+    subscription = parseWebPushSubscription(request.body);
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+  try {
+    const { rowCount } = await databaseRequestClient.query(`
+      DELETE FROM web_push_subscriptions
+      WHERE user_id = $1 AND endpoint = $2
+    `, [request.user.id, subscription.endpoint]);
+    return response.json({ ok: true, deleted: rowCount > 0 });
+  } catch (error) {
+    console.error('Could not remove an authenticated browser push subscription:', error);
+    return response.status(503).json({ error: 'Browser notifications could not be disabled.' });
+  }
+});
+
 app.post('/api/auth/register-admin', rateLimit({ limit: 8 }), (request, response) => {
   const name = cleanText(request.body.name, 100);
   const email = cleanText(request.body.email, 254).toLowerCase();
@@ -1988,6 +2177,30 @@ app.post('/api/auth/register-admin', rateLimit({ limit: 8 }), (request, response
     ...passwordHash(password),
     role: 'ADMIN',
     orgName,
+    status: 'ACTIVE',
+    createdAt: new Date().toISOString()
+  };
+  store.users.push(user);
+  writeStore();
+  return response.status(201).json({ user: issueSession(response, user) });
+});
+
+app.post('/api/auth/register-passenger', rateLimit({ limit: 10 }), (request, response) => {
+  const name = cleanText(request.body.name, 100);
+  const email = cleanText(request.body.email, 254).toLowerCase();
+  const password = request.body.password;
+  if (!name || !validEmail(email) || typeof password !== 'string' || password.length < 12) {
+    return response.status(400).json({ error: 'Enter your name, a valid email, and a password of at least 12 characters.' });
+  }
+  if (store.users.some(user => user.email === email)) {
+    return response.status(409).json({ error: 'An account already exists for this email.' });
+  }
+  const user = {
+    id: crypto.randomUUID(),
+    name,
+    email,
+    ...passwordHash(password),
+    role: 'PASSENGER',
     status: 'ACTIVE',
     createdAt: new Date().toISOString()
   };
@@ -2057,8 +2270,8 @@ app.post('/api/auth/google', rateLimit({ limit: 12 }), async (request, response)
   }
 
   const role = request.body?.role;
-  if (!['ADMIN', 'DRIVER'].includes(role)) {
-    return response.status(400).json({ error: 'Choose Admin or Rider to register with Google.' });
+  if (!['ADMIN', 'DRIVER', 'PASSENGER'].includes(role)) {
+    return response.status(400).json({ error: 'Choose Admin, Driver, or Passenger to register with Google.' });
   }
 
   const name = cleanText(identity.name, 100) || cleanText(email.split('@')[0], 100);
@@ -2080,7 +2293,7 @@ app.post('/api/auth/google', rateLimit({ limit: 12 }), async (request, response)
     if (!user.orgName) {
       return response.status(400).json({ error: 'Enter your organization or fleet name before registering.' });
     }
-  } else {
+  } else if (role === 'DRIVER') {
     const token = cleanText(request.body?.inviteToken, 128);
     const invite = token ? store.invitations.find(item =>
       item.token === token &&
@@ -3756,6 +3969,85 @@ app.put('/api/pricing/rules', requireUser, requireSuperAdmin, async (request, re
   }
 });
 
+app.get('/api/ride-pricing/rules', requireUser, requireSuperAdmin, async (request, response) => {
+  if (!request.passengerTripSchemaReady) {
+    return response.status(503).json({ error: 'Passenger ride pricing is unavailable until the passenger trip migrations are applied.' });
+  }
+  try {
+    const { rows } = await databaseRequestClient.query(`
+      SELECT version, currency, base_fee, per_kilometre, per_minute,
+             additional_fee, is_enabled, updated_at
+      FROM passenger_ride_pricing_rules
+      WHERE rule_id = 1
+    `);
+    const row = rows[0];
+    return response.json({ rules: row ? {
+      version: row.version,
+      currency: row.currency,
+      baseFee: Number(row.base_fee),
+      perKilometre: Number(row.per_kilometre),
+      perMinute: Number(row.per_minute),
+      additionalFee: Number(row.additional_fee),
+      isEnabled: row.is_enabled,
+      updatedAt: row.updated_at
+    } : null });
+  } catch (error) {
+    console.error('Could not load passenger ride pricing rules:', error);
+    return response.status(503).json({ error: 'Passenger ride pricing rules could not be loaded.' });
+  }
+});
+
+app.put('/api/ride-pricing/rules', requireUser, requireSuperAdmin, async (request, response) => {
+  const rules = {
+    currency: cleanText(request.body.currency, 3).toUpperCase(),
+    baseFee: request.body.baseFee,
+    perKilometre: request.body.perKilometre,
+    perMinute: request.body.perMinute,
+    additionalFee: request.body.additionalFee
+  };
+  if (!validatePricingRules(rules) || typeof request.body.isEnabled !== 'boolean') {
+    return response.status(400).json({
+      error: 'Enter a three-letter currency, non-negative ride pricing amounts up to 1,000,000, and an enabled setting.'
+    });
+  }
+  if (!request.passengerTripSchemaReady) {
+    return response.status(503).json({ error: 'Passenger ride pricing is unavailable until the passenger trip migrations are applied.' });
+  }
+  try {
+    const { rows } = await databaseRequestClient.query(`
+      INSERT INTO passenger_ride_pricing_rules
+        (rule_id, version, currency, base_fee, per_kilometre, per_minute,
+         additional_fee, is_enabled, updated_by)
+      VALUES (1, 1, $1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (rule_id)
+      DO UPDATE SET version = passenger_ride_pricing_rules.version + 1,
+        currency = EXCLUDED.currency, base_fee = EXCLUDED.base_fee,
+        per_kilometre = EXCLUDED.per_kilometre, per_minute = EXCLUDED.per_minute,
+        additional_fee = EXCLUDED.additional_fee, is_enabled = EXCLUDED.is_enabled,
+        updated_by = EXCLUDED.updated_by, updated_at = NOW()
+      RETURNING version, currency, base_fee, per_kilometre, per_minute,
+                additional_fee, is_enabled, updated_at
+    `, [
+      rules.currency, rules.baseFee, rules.perKilometre, rules.perMinute,
+      rules.additionalFee, request.body.isEnabled, request.user.id
+    ]);
+    const row = rows[0];
+    return response.json({ rules: {
+      version: row.version,
+      currency: row.currency,
+      baseFee: Number(row.base_fee),
+      perKilometre: Number(row.per_kilometre),
+      perMinute: Number(row.per_minute),
+      additionalFee: Number(row.additional_fee),
+      isEnabled: row.is_enabled,
+      updatedAt: row.updated_at
+    } });
+  } catch (error) {
+    console.error('Could not update passenger ride pricing rules:', error);
+    return response.status(503).json({ error: 'Passenger ride pricing rules could not be saved.' });
+  }
+});
+
 app.post('/api/pricing/estimate', requireUser, requireAdmin, rateLimit({ limit: 30 }), async (request, response) => {
   const from = request.body?.from;
   const to = request.body?.to;
@@ -3820,6 +4112,237 @@ app.post('/api/pricing/estimate', requireUser, requireAdmin, rateLimit({ limit: 
   }
 });
 
+    app.post('/api/passenger-trips/estimate', requirePassenger, rateLimit({ limit: 30 }), async (request, response) => {
+      const from = request.body?.from;
+      const to = request.body?.to;
+      const pickupAddress = cleanText(request.body?.pickupAddress, 240);
+      const destinationAddress = cleanText(request.body?.destinationAddress, 240);
+      if (!validCoordinates(from?.lat, from?.lng) || !validCoordinates(to?.lat, to?.lng)
+        || !pickupAddress || !destinationAddress) {
+        return response.status(400).json({ error: 'Select pickup and destination from the address suggestions.' });
+      }
+      if (!request.passengerTripSchemaReady) {
+        return response.status(503).json({ error: 'Passenger ride booking is unavailable until the passenger trip migrations are applied.' });
+      }
+      try {
+        const { rows } = await databaseRequestClient.query(`
+          SELECT version, currency, base_fee, per_kilometre, per_minute,
+                 additional_fee, is_enabled
+          FROM passenger_ride_pricing_rules
+          WHERE rule_id = 1
+        `);
+        const row = rows[0];
+        if (!row?.is_enabled) {
+          return response.status(503).json({ error: 'Passenger ride pricing has not been configured and enabled yet.' });
+        }
+        const rules = {
+          version: row.version,
+          currency: row.currency,
+          baseFee: Number(row.base_fee),
+          perKilometre: Number(row.per_kilometre),
+          perMinute: Number(row.per_minute),
+          additionalFee: Number(row.additional_fee)
+        };
+        const route = await getRoadRoute({
+          baseUrl: process.env.VALHALLA_BASE_URL || '',
+          profile: process.env.VALHALLA_PROFILE || 'auto',
+          from,
+          to
+        });
+        const estimate = estimateDeliveryPrice({
+          distanceKm: route.distanceKm,
+          durationMinutes: route.durationMinutes,
+          rules
+        });
+        const quote = {
+          passengerId: request.user.id,
+          pickupAddress,
+          pickup: from,
+          destinationAddress,
+          destination: to,
+          distanceKm: route.distanceKm,
+          durationMinutes: route.durationMinutes,
+          price: estimate.amount,
+          currency: estimate.currency,
+          ruleVersion: estimate.ruleVersion,
+          vehicleClass: 'STANDARD',
+          expiresAt: Date.now() + 10 * 60_000
+        };
+        return response.json({
+          route,
+          estimate,
+          quoteToken: signPricingQuote(quote),
+          expiresAt: new Date(quote.expiresAt).toISOString()
+        });
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) {
+          return response.status(400).json({ error: error.message });
+        }
+        console.error('Could not calculate passenger ride fare:', error);
+        return response.status(503).json({ error: 'Passenger ride fare estimation is temporarily unavailable.' });
+      }
+    });
+
+    app.get('/api/passenger-trips', requirePassenger, async (request, response) => {
+      if (!request.passengerTripSchemaReady) {
+        return response.status(503).json({ error: 'Passenger trip history is unavailable until the passenger trip migrations are applied.' });
+      }
+      try {
+        const { rows } = await databaseRequestClient.query(`
+          SELECT ride_id, status, vehicle_class, passenger_count,
+                 pickup_address, pickup_lat, pickup_lng, destination_address,
+                 destination_lat, destination_lng, currency, estimated_fare,
+                 requested_at, updated_at, driver_id
+          FROM passenger_trips
+          WHERE passenger_id = $1
+          ORDER BY requested_at DESC
+          LIMIT 20
+        `, [request.user.id]);
+        return response.json({ trips: rows });
+      } catch (error) {
+        console.error('Could not load passenger trip history:', error);
+        return response.status(503).json({ error: 'Passenger trip history could not be loaded.' });
+      }
+    });
+
+    app.post('/api/passenger-trips', requirePassenger, rateLimit({ limit: 10 }), async (request, response) => {
+      if (!request.passengerTripSchemaReady) {
+        return response.status(503).json({ error: 'Passenger ride booking is unavailable until the passenger trip migrations are applied.' });
+      }
+      const { from, to } = request.body || {};
+      const pickupAddress = cleanText(request.body?.pickupAddress, 240);
+      const destinationAddress = cleanText(request.body?.destinationAddress, 240);
+      const idempotencyKey = cleanText(request.body?.idempotencyKey, 80);
+      const quote = verifyPricingQuote(request.body?.quoteToken, request.user.id, 'passengerId');
+      if (!quote || !pickupAddress || !destinationAddress
+        || !validCoordinates(from?.lat, from?.lng) || !validCoordinates(to?.lat, to?.lng)
+        || quote.vehicleClass !== 'STANDARD'
+        || quote.pickupAddress !== pickupAddress || quote.destinationAddress !== destinationAddress
+        || Number(quote.pickup?.lat) !== Number(from.lat) || Number(quote.pickup?.lng) !== Number(from.lng)
+        || Number(quote.destination?.lat) !== Number(to.lat) || Number(quote.destination?.lng) !== Number(to.lng)
+        || !/^[a-zA-Z0-9-]{16,80}$/.test(idempotencyKey)) {
+        return response.status(400).json({ error: 'The fare quote is invalid or expired. Request a fresh estimate.' });
+      }
+
+      if (!databaseRequestClient) {
+        return response.status(503).json({ error: 'Passenger ride booking requires the configured PostgreSQL database.' });
+      }
+      try {
+        const { rows: duplicateRows } = await databaseRequestClient.query(`
+          SELECT ride_id, status, pickup_address, pickup_lat, pickup_lng,
+                 destination_address, destination_lat, destination_lng,
+                 estimated_fare, currency
+          FROM passenger_trips
+          WHERE passenger_id = $1 AND idempotency_key = $2
+        `, [request.user.id, idempotencyKey]);
+        if (duplicateRows.length) {
+          const existing = duplicateRows[0];
+          const sameRequest = existing.pickup_address === pickupAddress
+            && existing.destination_address === destinationAddress
+            && Number(existing.pickup_lat) === Number(from.lat)
+            && Number(existing.pickup_lng) === Number(from.lng)
+            && Number(existing.destination_lat) === Number(to.lat)
+            && Number(existing.destination_lng) === Number(to.lng)
+            && Math.round(Number(existing.estimated_fare) * 100) === Math.round(quote.price * 100)
+            && existing.currency === quote.currency;
+          if (!sameRequest) {
+            return response.status(409).json({ error: 'This request key was already used for a different ride.' });
+          }
+          return response.json({ trip: existing, duplicate: true });
+        }
+        const { rows: activeRows } = await databaseRequestClient.query(`
+          SELECT ride_id FROM passenger_trips
+          WHERE passenger_id = $1
+            AND status IN (
+              'REQUESTED', 'SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ACCEPTED',
+              'DRIVER_EN_ROUTE', 'DRIVER_ARRIVED', 'IN_PROGRESS'
+            )
+          LIMIT 1
+        `, [request.user.id]);
+        if (activeRows.length) {
+          return response.status(409).json({ error: 'You already have an active ride request.' });
+        }
+
+        const rideId = crypto.randomUUID();
+        const fareQuote = {
+          distanceKm: quote.distanceKm,
+          durationMinutes: quote.durationMinutes,
+          ruleVersion: quote.ruleVersion,
+          vehicleClass: quote.vehicleClass,
+          expiresAt: quote.expiresAt
+        };
+        const { rows } = await databaseRequestClient.query(`
+          INSERT INTO passenger_trips (
+            ride_id, passenger_id, idempotency_key, status, vehicle_class,
+            passenger_count, pickup_address, pickup_lat, pickup_lng,
+            destination_address, destination_lat, destination_lng,
+            currency, estimated_fare, fare_quote
+          )
+          VALUES ($1, $2, $3, 'REQUESTED', 'STANDARD', 1, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+          RETURNING ride_id, status, vehicle_class, passenger_count,
+            pickup_address, pickup_lat, pickup_lng, destination_address,
+            destination_lat, destination_lng, currency, estimated_fare,
+            requested_at, updated_at, driver_id
+        `, [
+          rideId, request.user.id, idempotencyKey, pickupAddress, from.lat, from.lng,
+          destinationAddress, to.lat, to.lng, quote.currency, quote.price,
+          JSON.stringify(fareQuote)
+        ]);
+        const trip = rows[0];
+        await databaseRequestClient.query(`
+          INSERT INTO passenger_trip_events (ride_id, previous_status, new_status, actor_id)
+          VALUES ($1, NULL, 'REQUESTED', $2)
+        `, [rideId, request.user.id]);
+        return response.status(201).json({ trip });
+      } catch (error) {
+        console.error('Could not create passenger trip request:', error);
+        return response.status(503).json({ error: 'Your ride request could not be saved. Please try again.' });
+      }
+    });
+
+    app.post('/api/passenger-trips/:id/cancel', requirePassenger, rateLimit({ limit: 20 }), async (request, response) => {
+      if (!request.passengerTripSchemaReady) {
+        return response.status(503).json({ error: 'Passenger trip cancellation is unavailable until the passenger trip migrations are applied.' });
+      }
+      const cancellationReason = cleanText(request.body?.reason, 240);
+      try {
+        const { rows } = await databaseRequestClient.query(`
+          SELECT ride_id, status, vehicle_class, passenger_count,
+                 pickup_address, pickup_lat, pickup_lng, destination_address,
+                 destination_lat, destination_lng, currency, estimated_fare,
+                 requested_at, updated_at, driver_id
+          FROM passenger_trips
+          WHERE ride_id = $1 AND passenger_id = $2
+          FOR UPDATE
+        `, [request.params.id, request.user.id]);
+        const trip = rows[0];
+        if (!trip) return response.status(404).json({ error: 'Ride request not found.' });
+        if (trip.status === 'CANCELLED') return response.json({ trip });
+        try {
+          assertPassengerTripTransition(trip.status, 'CANCELLED');
+        } catch (error) {
+          return response.status(409).json({ error: error.message });
+        }
+        const { rows: updatedRows } = await databaseRequestClient.query(`
+          UPDATE passenger_trips
+          SET status = 'CANCELLED', cancelled_at = NOW(),
+              cancellation_reason = NULLIF($2, ''), updated_at = NOW()
+          WHERE ride_id = $1
+          RETURNING ride_id, status, vehicle_class, passenger_count,
+            pickup_address, pickup_lat, pickup_lng, destination_address,
+            destination_lat, destination_lng, currency, estimated_fare,
+            requested_at, updated_at, driver_id
+        `, [trip.ride_id, cancellationReason]);
+        await databaseRequestClient.query(`
+          INSERT INTO passenger_trip_events (ride_id, previous_status, new_status, actor_id, details)
+          VALUES ($1, $2, 'CANCELLED', $3, $4::jsonb)
+        `, [trip.ride_id, trip.status, request.user.id, JSON.stringify({ reason: cancellationReason || null })]);
+        return response.json({ trip: updatedRows[0] });
+      } catch (error) {
+        console.error('Could not cancel passenger trip:', error);
+        return response.status(503).json({ error: 'The ride request could not be cancelled right now.' });
+      }
+    });
 app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, response) => {
   const stop = store.stops.find(item =>
     item.id === request.params.id && item.ownerAdminId === request.user.id
@@ -4101,6 +4624,12 @@ app.post('/api/stops/:id/offers', requireUser, requireAdmin, async (request, res
     { status: 'FINDING_RIDER', at: offer.createdAt }
   ];
   writeStore();
+  await notifyStoreRidersOfOffer(
+    offer.riderIds,
+    stop.id,
+    offer.id,
+    request.user.orgName || request.user.name || 'DropLag dispatch'
+  );
   return response.status(201).json({ offerId: offer.id, riderCount: eligibleRiders.length, reused: false });
 });
 
@@ -4435,6 +4964,13 @@ app.post('/api/stops/route-offers', requireUser, requireAdmin, async (request, r
     ];
   }
   writeStore();
+  await notifyStoreRidersOfOffer(
+    offer.riderIds,
+    firstStop.id,
+    offer.id,
+    request.user.orgName || request.user.name || 'DropLag dispatch',
+    routeStops.length
+  );
   return response.status(201).json({
     offerId: offer.id,
     riderCount: eligibleRiders.length,
@@ -4895,6 +5431,7 @@ app.post('/api/super-admin/drivers/:id/messages', requireUser, requireSuperAdmin
     const message = rows[0];
     if (!message) return response.status(409).json({ error: 'This message has already been sent.' });
     notifyRealtimeRoom(`user:${driver.id}`, 'dispatch:driver-message', message);
+    await sendMessageBrowserPush(driver.id, message);
     return response.status(201).json({ message });
   } catch (error) {
     console.error('Could not send a Super Admin rider message:', error);
@@ -4945,6 +5482,7 @@ app.post('/api/driver/super-admin/messages', requireUser, rateLimit({ limit: 60 
     const message = rows[0];
     if (!message) return response.status(409).json({ error: 'This message has already been sent.' });
     notifyRealtimeRoom(`user:${owner.id}`, 'dispatch:driver-message', message);
+    await sendMessageBrowserPush(owner.id, message);
     return response.status(201).json({ message });
   } catch (error) {
     console.error('Could not send a rider message to Super Admin:', error);
@@ -5018,6 +5556,7 @@ app.post('/api/admin/drivers/:id/messages', requireUser, rateLimit({ limit: 60 }
     const message = rows[0];
     if (!message) return response.status(409).json({ error: 'This message has already been sent.' });
     notifyRealtimeRoom(`user:${conversation.recipientId}`, 'dispatch:driver-message', message);
+    await sendMessageBrowserPush(conversation.recipientId, message);
     return response.status(201).json({ message });
   } catch (error) {
     console.error('Could not send a business rider message:', error);
@@ -5079,6 +5618,7 @@ app.post('/api/driver/business-admin/messages', requireUser, rateLimit({ limit: 
     const message = rows[0];
     if (!message) return response.status(409).json({ error: 'This message has already been sent.' });
     notifyRealtimeRoom(`user:${conversation.recipientId}`, 'dispatch:driver-message', message);
+    await sendMessageBrowserPush(conversation.recipientId, message);
     return response.status(201).json({ message });
   } catch (error) {
     console.error('Could not send a rider message to the business:', error);
@@ -5261,6 +5801,7 @@ app.post('/api/dispatch/deliveries/:id/messages', requireUser, rateLimit({ limit
     await databaseRequestClient.query('RELEASE SAVEPOINT dispatch_message_send');
     messageSavepoint = false;
     notifyRealtimeRoom(`user:${recipientId}`, 'dispatch:message', message);
+    await sendMessageBrowserPush(recipientId, message);
     return response.status(201).json({ message });
   } catch (error) {
     if (messageSavepoint) {
@@ -5317,14 +5858,22 @@ async function getDispatchIceServers() {
   const xirsysConfigured = Boolean(
     process.env.XIRSYS_IDENT || process.env.XIRSYS_SECRET || process.env.XIRSYS_CHANNEL
   );
-  if (xirsysConfigured) {
-    return getXirsysIceServers({
-      ident: process.env.XIRSYS_IDENT,
-      secret: process.env.XIRSYS_SECRET,
-      channel: process.env.XIRSYS_CHANNEL
-    });
+  try {
+    if (xirsysConfigured) {
+      return await getXirsysIceServers({
+        ident: process.env.XIRSYS_IDENT,
+        secret: process.env.XIRSYS_SECRET,
+        channel: process.env.XIRSYS_CHANNEL
+      });
+    }
+    return await getTwilioIceServers();
+  } catch (iceError) {
+    console.warn('Temporary TURN credentials are unavailable; using public STUN fallback:', iceError.message);
+    return [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ];
   }
-  return getTwilioIceServers();
 }
 
 function driverIdFromConversationId(conversationId) {
@@ -5582,9 +6131,16 @@ app.post('/api/dispatch/calls', requireUser, rateLimit({ limit: 20 }), async (re
     await databaseRequestClient.query('RELEASE SAVEPOINT dispatch_call_start');
     callSavepoint = false;
     const caller = store.users.find(item => item.id === request.user.id);
-    notifyRealtimeRoom(`user:${context.recipientId}`, 'dispatch:call:incoming', {
+    const incomingCallNotification = {
       ...call,
       callerName: caller?.name || 'DropLag user'
+    };
+    notifyRealtimeRoom(`user:${context.recipientId}`, 'dispatch:call:incoming', incomingCallNotification);
+    await sendBrowserPush(context.recipientId, {
+      type: 'INCOMING_CALL',
+      title: 'Incoming voice call',
+      body: `${incomingCallNotification.callerName} is calling.`,
+      tag: `call-${callId}`
     });
     const missedCallTimer = setTimeout(async () => {
       try {

@@ -300,6 +300,17 @@ export default function SuperAdminDashboard() {
   const [supportReplyDraft, setSupportReplyDraft] = useState('');
   const [supportReplyBusy, setSupportReplyBusy] = useState(false);
   const [supportThreadError, setSupportThreadError] = useState('');
+  const [ridePricing, setRidePricing] = useState({
+    currency: 'NGN',
+    baseFee: '',
+    perKilometre: '',
+    perMinute: '',
+    additionalFee: '',
+    isEnabled: false
+  });
+  const [ridePricingBusy, setRidePricingBusy] = useState(false);
+  const [ridePricingError, setRidePricingError] = useState('');
+  const [ridePricingNotice, setRidePricingNotice] = useState('');
 
   const updateAccessError = error => {
     setAccessError(error.status === 401 && error.message === 'No active session.' ? '' : error.message);
@@ -386,6 +397,60 @@ export default function SuperAdminDashboard() {
       window.clearInterval(timerId);
     };
   }, [accessState, activePage]);
+
+  useEffect(() => {
+    if (accessState !== 'ready' || activePage !== 'SETTINGS') return undefined;
+    let cancelled = false;
+    superAdminRequest('/api/ride-pricing/rules')
+      .then(({ rules }) => {
+        if (cancelled || !rules) return;
+        setRidePricing({
+          currency: rules.currency,
+          baseFee: String(rules.baseFee),
+          perKilometre: String(rules.perKilometre),
+          perMinute: String(rules.perMinute),
+          additionalFee: String(rules.additionalFee),
+          isEnabled: rules.isEnabled === true
+        });
+        setRidePricingError('');
+      })
+      .catch(error => {
+        if (!cancelled) setRidePricingError(error.message);
+      });
+    return () => { cancelled = true; };
+  }, [accessState, activePage]);
+
+  const saveRidePricing = async event => {
+    event.preventDefault();
+    setRidePricingBusy(true);
+    setRidePricingError('');
+    setRidePricingNotice('');
+    try {
+      const { rules } = await superAdminRequest('/api/ride-pricing/rules', {
+        method: 'PUT',
+        body: {
+          ...ridePricing,
+          baseFee: Number(ridePricing.baseFee),
+          perKilometre: Number(ridePricing.perKilometre),
+          perMinute: Number(ridePricing.perMinute),
+          additionalFee: Number(ridePricing.additionalFee)
+        }
+      });
+      setRidePricing({
+        currency: rules.currency,
+        baseFee: String(rules.baseFee),
+        perKilometre: String(rules.perKilometre),
+        perMinute: String(rules.perMinute),
+        additionalFee: String(rules.additionalFee),
+        isEnabled: rules.isEnabled === true
+      });
+      setRidePricingNotice(`Passenger ride pricing ${rules.isEnabled ? 'enabled' : 'saved but disabled'}.`);
+    } catch (error) {
+      setRidePricingError(error.message);
+    } finally {
+      setRidePricingBusy(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     if (!overview) return { businesses: [], drivers: [], deliveries: [], invitations: [] };
@@ -891,7 +956,93 @@ export default function SuperAdminDashboard() {
               <p className="sa-footnote">Infrastructure metrics, database resource usage, and alerting are not exposed by the current deployment.</p>
             </section>
           )}
-          {activePage === 'SETTINGS' && <UnavailableSection title="Platform Settings">Global platform settings are not stored in the app. Server and deployment configuration must be managed in the hosting provider.</UnavailableSection>}
+          {activePage === 'SETTINGS' && (
+            <section className="sa-card">
+              <CardHeading
+                title="Passenger ride pricing"
+                detail="Independent of delivery pricing. Estimates and requests remain blocked while disabled."
+              />
+              <form className="mt-4" onSubmit={saveRidePricing}>
+                <div className="sa-form-grid">
+                  <label>
+                    Currency
+                    <input
+                      required
+                      maxLength={3}
+                      value={ridePricing.currency}
+                      onChange={event => setRidePricing(previous => ({ ...previous, currency: event.target.value.toUpperCase() }))}
+                    />
+                  </label>
+                  <label>
+                    Base fare
+                    <input
+                      required
+                      type="number"
+                      min="0"
+                      max="1000000"
+                      step="0.01"
+                      value={ridePricing.baseFee}
+                      onChange={event => setRidePricing(previous => ({ ...previous, baseFee: event.target.value }))}
+                    />
+                  </label>
+                  <label>
+                    Per kilometre
+                    <input
+                      required
+                      type="number"
+                      min="0"
+                      max="1000000"
+                      step="0.01"
+                      value={ridePricing.perKilometre}
+                      onChange={event => setRidePricing(previous => ({ ...previous, perKilometre: event.target.value }))}
+                    />
+                  </label>
+                  <label>
+                    Per minute
+                    <input
+                      required
+                      type="number"
+                      min="0"
+                      max="1000000"
+                      step="0.01"
+                      value={ridePricing.perMinute}
+                      onChange={event => setRidePricing(previous => ({ ...previous, perMinute: event.target.value }))}
+                    />
+                  </label>
+                  <label>
+                    Additional fee
+                    <input
+                      required
+                      type="number"
+                      min="0"
+                      max="1000000"
+                      step="0.01"
+                      value={ridePricing.additionalFee}
+                      onChange={event => setRidePricing(previous => ({ ...previous, additionalFee: event.target.value }))}
+                    />
+                  </label>
+                </div>
+                <label className="mt-4 flex items-center gap-2 text-sm font-bold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={ridePricing.isEnabled}
+                    onChange={event => setRidePricing(previous => ({ ...previous, isEnabled: event.target.checked }))}
+                  />
+                  Enable passenger fare estimates and ride requests
+                </label>
+                <p className="sa-footnote">
+                  Review these figures for your pilot fares before enabling. This config does not turn on payments or driver matching.
+                </p>
+                {ridePricingError && <p className="sa-access-error" role="alert">{ridePricingError}</p>}
+                {ridePricingNotice && <p className="sa-footnote" role="status">{ridePricingNotice}</p>}
+                <div className="sa-form-actions">
+                  <button type="submit" disabled={ridePricingBusy}>
+                    {ridePricingBusy ? 'Saving…' : 'Save ride pricing'}
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
         </div>
 
         <footer className="sa-footer">

@@ -422,13 +422,21 @@ export default function DispatchCallControls({
     socket.on('disconnect', () => {
       setSocketConnected(false);
       if (activeCallRef.current?.status === 'RINGING') stopRingingTone();
-      setStatus(previous => previous ? 'Reconnecting call service…' : previous);
+      if (activeCallRef.current || incomingCallRef.current) {
+        setStatus('Reconnecting call service…');
+      }
     });
     socket.on('connect_error', socketError => {
       console.warn('Voice call signaling is disconnected:', socketError.message);
       setSocketConnected(false);
       if (activeCallRef.current?.status === 'RINGING') stopRingingTone();
-      setError('Live voice calling is reconnecting. Call actions will retry automatically.');
+      if (activeCallRef.current || incomingCallRef.current) {
+        setError(socketError?.message
+          ? `Live voice calling is disconnected: ${socketError.message}`
+          : 'Live voice calling is reconnecting. Call actions will retry automatically.');
+      } else {
+        setError('');
+      }
     });
     return () => {
       active = false;
@@ -664,7 +672,7 @@ export default function DispatchCallControls({
                   {!compactLauncher && 'Voice call'}
                 </button>
               )}
-              {!compactLauncher && !socketConnected && !error && (
+              {!compactLauncher && (activeCall || incomingCall) && !socketConnected && !error && (
                 <span role="status" className="text-[10px] font-semibold text-slate-500">
                   Connecting to call service…
                 </span>
@@ -676,6 +684,7 @@ export default function DispatchCallControls({
                     type="button"
                     onClick={toggleMute}
                     className="rounded-lg border border-slate-300 p-2"
+                    aria-pressed={muted}
                     aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
                   >
                     {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
@@ -864,11 +873,13 @@ export default function DispatchCallControls({
                         aria-label={speakerEnabled ? 'Use default call audio output' : 'Choose speaker audio output'}
                         title={speakerSupported
                           ? 'Choose the speaker or another audio output for this call'
-                          : 'Speaker routing is not supported by this browser'}
+                          : 'This browser does not expose call speaker routing.'}
                         disabled={!speakerSupported}
                       >
                         <Volume2 size={20} aria-hidden="true" />
-                        <span>{speakerEnabled ? 'Speaker on' : 'Speaker'}</span>
+                        <span>{!speakerSupported
+                          ? 'Unavailable'
+                          : speakerEnabled ? 'Speaker on' : 'Speaker'}</span>
                       </button>
                       <button type="button" onClick={minimizeCall} aria-label="Minimize call">
                         <Minimize2 size={20} aria-hidden="true" />
@@ -946,6 +957,7 @@ export default function DispatchCallControls({
                 type="button"
                 className={`dispatch-call-mini-mute ${muted ? 'is-selected' : ''}`}
                 onClick={toggleMute}
+                aria-pressed={muted}
                 aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
               >
                 {muted ? <MicOff size={17} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}

@@ -8,6 +8,7 @@ import IntroScreen from './IntroScreen.jsx';
 import { ADMIN_NAV_ITEMS } from './adminNavigation.js';
 import SuperAdminDashboard from './SuperAdminDashboard.jsx';
 import GoogleSignInButton from './GoogleSignInButton.jsx';
+import PassengerRideBooking from './PassengerRideBooking.jsx';
 const CustomerCareDashboard = lazy(() => import('./CustomerCareDashboard.jsx'));
 const AdminDashboard = lazy(() => import('./AdminDashboard.jsx'));
 const RiderDashboard = lazy(() => import('./RiderDashboard.jsx'));
@@ -29,6 +30,11 @@ import {
 } from './rider-dashboard-utils.js';
 import { createRealtimeSocket } from './realtime-socket.js';
 import {
+  disableBrowserNotifications,
+  showBrowserNotification
+} from './browser-notifications.js';
+import { vibrateToggle } from './haptics.js';
+import {
   getSavedNotificationSound,
   playNotificationSound,
   playRiderSearchSound,
@@ -42,7 +48,7 @@ import {
   prioritizeStreetAddressFeatures
 } from './address-suggestions.js';
 import {
-  MapPin, CheckCircle2, XCircle, Clock, Package, Search, Plus, Trash2, Home,
+  MapPin, CarFront, CheckCircle2, XCircle, Clock, Package, Search, Plus, Trash2, Home,
   ChevronRight, Check, AlertCircle, Truck, ExternalLink, Radio,
   ChevronLeft, Target, Users, Shield,
  ArrowDownUp, LogOut, User, Phone, ArrowUp, ArrowDown,
@@ -217,7 +223,7 @@ function cacheSessionUser(user) {
 function readCachedSessionUser() {
   const user = readCachedJson(SESSION_USER_CACHE_KEY, null);
   return user && typeof user.id === 'string'
-    && ['ADMIN', 'DRIVER', 'CUSTOMER_CARE'].includes(user.role)
+    && ['ADMIN', 'DRIVER', 'PASSENGER', 'CUSTOMER_CARE'].includes(user.role)
     ? user
     : null;
 }
@@ -607,6 +613,7 @@ async function apiRequest(path, options = {}) {
     '/api/auth/google',
     '/api/auth/register-admin',
     '/api/auth/register-driver',
+    '/api/auth/register-passenger',
     '/api/auth/password-reset',
     '/api/auth/password-reset/complete'
   ].includes(path);
@@ -880,7 +887,7 @@ function RoutePlannerApp() {
 
   // Auth Form State
   const [authTab, setAuthTab] = useState(invitationToken ? 'REGISTER' : 'LOGIN'); // 'LOGIN' or 'REGISTER'
-  const [authRole, setAuthRole] = useState('DRIVER'); // 'ADMIN' or 'DRIVER'
+  const [authRole, setAuthRole] = useState('DRIVER'); // 'ADMIN', 'DRIVER', or 'PASSENGER'
   const [rememberLogin, setRememberLogin] = useState(true);
   const [loginForm, setLoginForm] = useState({ email: '', password: '' });
   const [pendingGoogleCredential, setPendingGoogleCredential] = useState('');
@@ -1027,7 +1034,7 @@ const [authError, setAuthError] = useState('');
   }, [currentUser?.id, currentUser?.role, updateNotificationSetting]);
 
   useEffect(() => {
-    if (!currentUser?.id || isPreviewSession || currentUser.role === 'CUSTOMER_CARE') return undefined;
+    if (!currentUser?.id || !['ADMIN', 'DRIVER'].includes(currentUser.role) || isPreviewSession) return undefined;
     let cancelled = false;
     let refreshing = false;
     const refreshAccountData = async () => {
@@ -1117,7 +1124,8 @@ const [authError, setAuthError] = useState('');
   }, [currentUser?.id, currentUser?.role, isPreviewSession, notificationSoundId, updateNotificationSetting]);
 
   useEffect(() => {
-    if (!currentUser?.id || !routeDataReady || isPreviewSession || currentUser.role === 'CUSTOMER_CARE') return undefined;
+    if (!currentUser?.id || !routeDataReady || isPreviewSession
+      || !['ADMIN', 'DRIVER'].includes(currentUser.role)) return undefined;
     const timerId = window.setTimeout(() => {
       apiRequest('/api/stops', {
         method: 'PUT',
@@ -1217,18 +1225,30 @@ const [authError, setAuthError] = useState('');
   useEffect(() => {
     if (currentUser?.role !== 'ADMIN' || isPreviewSession) return undefined;
     let cancelled = false;
-    apiRequest('/api/dispatch/business-preferences')
-      .then(({ allowsCrossBusinessBatch, pickupRadiusKm }) => {
-        if (!cancelled) {
-          setBusinessBatchConsent(allowsCrossBusinessBatch === true);
-          setPickupRadiusKm([3, 5, 7, 10].includes(pickupRadiusKm) ? pickupRadiusKm : 7);
-        }
-      })
-      .catch(error => {
+    let retryTimer;
+    let retryDelay = 5_000;
+    const loadPreferences = async () => {
+      try {
+        const { allowsCrossBusinessBatch, pickupRadiusKm } = await apiRequest('/api/dispatch/business-preferences');
+        if (cancelled) return;
+        setBusinessBatchConsent(allowsCrossBusinessBatch === true);
+        setPickupRadiusKm([3, 5, 7, 10].includes(pickupRadiusKm) ? pickupRadiusKm : 7);
+        setDeliveryOfferError(currentError => (
+          currentError?.startsWith('Dispatch preferences could not be loaded:') ? '' : currentError
+        ));
+      } catch (error) {
         console.error('Could not load cross-business batching consent:', error);
-        if (!cancelled) setDeliveryOfferError(`Dispatch preferences could not be loaded: ${error.message}`);
-      });
-    return () => { cancelled = true; };
+        if (cancelled) return;
+        setDeliveryOfferError(`Dispatch preferences could not be loaded: ${error.message}`);
+        retryTimer = window.setTimeout(loadPreferences, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 60_000);
+      }
+    };
+    void loadPreferences();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retryTimer);
+    };
   }, [currentUser?.id, currentUser?.role, isPreviewSession]);
 
   useEffect(() => {
@@ -1300,17 +1320,74 @@ const [authError, setAuthError] = useState('');
         console.error('Could not refresh the route after a live dispatch update:', error);
       }
     };
+    const showIncomingNotification = (title, body, tag) => {
+      showBrowserNotification(title, { body, tag, userId: currentUser.id }).catch(error => {
+        console.error('Could not display a browser notification:', error);
+      });
+    };
+    const showIncomingCall = call => {
+      if (call?.recipient_id !== currentUser.id) return;
+      showIncomingNotification(
+        'Incoming voice call',
+        `${call.callerName || 'DropLag user'} is calling.`,
+        `call-${call.call_id}`
+      );
+    };
+    const showIncomingMessage = message => {
+      if (!message || message.sender_id === currentUser.id) return;
+      showIncomingNotification(
+        'New message',
+        'Open DropLag to view your message.',
+        `message-${message.message_id || message.client_message_id || 'new'}`
+      );
+    };
+    const showIncomingOffer = offer => {
+      if (currentUser.role !== 'DRIVER') return;
+      showIncomingNotification(
+        'New delivery offer',
+        `${offer.businessName || 'DropLag dispatch'} sent you a delivery offer.`,
+        `offer-${offer.offerId}`
+      );
+    };
     if (currentUser.role === 'ADMIN') socket.on('driver:location', applyDriverLocation);
     socket.on('dispatch:route-updated', refreshStopsForRoute);
+    socket.on('dispatch:call:incoming', showIncomingCall);
+    socket.on('dispatch:offer:incoming', showIncomingOffer);
+    socket.on('dispatch:message', showIncomingMessage);
+    socket.on('dispatch:driver-message', showIncomingMessage);
     socket.on('connect_error', error => {
       console.warn('Live map updates are unavailable; continuing with periodic location refreshes.', error.message);
     });
     return () => {
       socket.off('driver:location', applyDriverLocation);
       socket.off('dispatch:route-updated', refreshStopsForRoute);
+      socket.off('dispatch:call:incoming', showIncomingCall);
+      socket.off('dispatch:offer:incoming', showIncomingOffer);
+      socket.off('dispatch:message', showIncomingMessage);
+      socket.off('dispatch:driver-message', showIncomingMessage);
       socket.disconnect();
     };
   }, [currentUser?.id, currentUser?.role, isPreviewSession]);
+
+  useEffect(() => {
+    const handleCheckboxChange = event => {
+      if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
+        vibrateToggle();
+      }
+    };
+    const handleToggleClick = event => {
+      const target = event.target instanceof Element
+        ? event.target.closest('[role="switch"], [aria-pressed], [aria-expanded], [data-haptic-toggle]')
+        : null;
+      if (target) vibrateToggle();
+    };
+    document.addEventListener('change', handleCheckboxChange, true);
+    document.addEventListener('click', handleToggleClick, true);
+    return () => {
+      document.removeEventListener('change', handleCheckboxChange, true);
+      document.removeEventListener('click', handleToggleClick, true);
+    };
+  }, []);
 
   useEffect(() => {
     if (!invitationToken) return undefined;
@@ -2412,7 +2489,9 @@ const [authError, setAuthError] = useState('');
     try {
       const endpoint = authRole === 'ADMIN'
         ? '/api/auth/register-admin'
-        : '/api/auth/register-driver';
+        : authRole === 'PASSENGER'
+          ? '/api/auth/register-passenger'
+          : '/api/auth/register-driver';
       const registration = authRole === 'ADMIN'
         ? {
           name: registerForm.name,
@@ -2420,7 +2499,13 @@ const [authError, setAuthError] = useState('');
           password: registerForm.password,
           orgName: registerForm.orgName
         }
-        : {
+        : authRole === 'PASSENGER'
+          ? {
+            name: registerForm.name,
+            email: registerForm.email,
+            password: registerForm.password
+          }
+          : {
           name: registerForm.name,
           email: registerForm.email,
           password: registerForm.password,
@@ -2436,13 +2521,15 @@ const [authError, setAuthError] = useState('');
         setActiveAdminView('OVERVIEW');
         setShowDeliveryTypePicker(false);
         setCurrentUser(user);
-      } else {
+      } else if (user.role === 'DRIVER') {
         setDriverApplicationForm(previous => ({
           ...previous,
           fullName: user.name || registerForm.name,
           phone: user.phone || previous.phone,
           vehicleType: registerForm.vehicleType || previous.vehicleType
         }));
+        setCurrentUser(user);
+      } else {
         setCurrentUser(user);
       }
       cacheSessionUser(user);
@@ -2559,6 +2646,11 @@ const [authError, setAuthError] = useState('');
   const handleLogout = async () => {
     if (isGpsActive) await toggleGpsBroadcast();
     if (!isPreviewSession) {
+      try {
+        await disableBrowserNotifications(apiRequest, currentUser?.id);
+      } catch (error) {
+        console.error('Could not remove the browser notification subscription during logout:', error);
+      }
       try {
         await apiRequest('/api/auth/logout', { method: 'POST' });
       } catch (error) {
@@ -4683,6 +4775,7 @@ const [authError, setAuthError] = useState('');
               ) : (
                 <button
                   type="button"
+                  data-haptic-toggle
                   onClick={() => toggleGpsBroadcastRef.current?.()}
                   className="mt-3 w-full rounded-xl bg-violet-700 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-violet-800"
                 >
@@ -4818,7 +4911,7 @@ const [authError, setAuthError] = useState('');
           )}
           {!invitationToken && (
             <p className="auth-guidance text-center text-[10px] text-slate-500">
-              Create a driver account, then complete onboarding from your dashboard.
+              Choose a passenger account to request rides, or create a driver account to apply to deliver.
             </p>
           )}
 
@@ -4987,6 +5080,7 @@ const [authError, setAuthError] = useState('');
 
                       <button
                         type="button"
+                        aria-pressed={showLoginPassword}
                         onClick={() => setShowLoginPassword(prev => !prev)}
                         className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-400"
                         aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
@@ -5058,17 +5152,17 @@ const [authError, setAuthError] = useState('');
                   Google account verified. Enter your organization or fleet name to finish registration.
                 </p>
               ) : (
-              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800">
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
                 <button
                   type="button"
                   onClick={() => {
                     setPendingGoogleCredential('');
                     setAuthRole('ADMIN');
                   }}
-                  className={`py-2 rounded-lg font-bold flex items-center justify-center space-x-1.5 ${authRole === 'ADMIN' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                  className={`py-2 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 ${authRole === 'ADMIN' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
                 >
                   <Shield className="w-3.5 h-3.5" />
-                  <span>Admin / Dispatcher</span>
+                  <span>Admin</span>
                 </button>
                 <button
                   type="button"
@@ -5076,10 +5170,21 @@ const [authError, setAuthError] = useState('');
                     setPendingGoogleCredential('');
                     setAuthRole('DRIVER');
                   }}
-                  className={`py-2 rounded-lg font-bold flex items-center justify-center space-x-1.5 ${authRole === 'DRIVER' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                  className={`py-2 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 ${authRole === 'DRIVER' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
                 >
                   <Truck className="w-3.5 h-3.5" />
-                  <span>Delivery Driver</span>
+                  <span>Driver</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingGoogleCredential('');
+                    setAuthRole('PASSENGER');
+                  }}
+                  className={`py-2 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 ${authRole === 'PASSENGER' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                >
+                  <CarFront className="w-3.5 h-3.5" />
+                  <span>Passenger</span>
                 </button>
               </div>
               )}
@@ -5186,9 +5291,13 @@ const [authError, setAuthError] = useState('');
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-slate-200 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
-              ) : (
+              ) : authRole === 'DRIVER' ? (
                 <p className="rounded-xl border border-violet-200 bg-violet-50 p-2.5 text-[10px] leading-relaxed text-violet-900">
                   Create your driver account first. You will be signed in and guided through your private profile and agreement before you can receive offers.
+                </p>
+              ) : (
+                <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-[10px] leading-relaxed text-emerald-900">
+                  Create a passenger account to get a ride estimate and submit ride requests. Payments and driver matching are not connected yet.
                 </p>
               )}
 
@@ -5224,7 +5333,7 @@ const [authError, setAuthError] = useState('');
                 disabled={!credentialsReady}
                 className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 text-slate-950 font-black text-sm rounded-xl transition-all shadow-lg shadow-emerald-500/20"
               >
-                Create {authRole === 'ADMIN' ? 'Dispatcher Admin' : 'Driver'} Account
+                Create {authRole === 'ADMIN' ? 'Dispatcher Admin' : authRole === 'PASSENGER' ? 'Passenger' : 'Driver'} Account
               </button>
               {pendingGoogleCredential && (
                 <button
@@ -5355,6 +5464,17 @@ const [authError, setAuthError] = useState('');
       <React.Suspense fallback={<main className="cc-loading" role="status">Loading Customer Care…</main>}>
         <CustomerCareDashboard currentUser={currentUser} onLogout={handleLogout} request={apiRequest} />
       </React.Suspense>
+    );
+  }
+
+  if (currentUser.role === 'PASSENGER') {
+    return (
+      <PassengerRideBooking
+        currentUser={currentUser}
+        onLogout={handleLogout}
+        request={apiRequest}
+        AddressInput={AddressAutocomplete}
+      />
     );
   }
 
@@ -6850,6 +6970,7 @@ const [authError, setAuthError] = useState('');
           notificationDeliveryId={dispatchNotificationDeliveryId}
           onNotificationNavigationComplete={setDispatchNotificationDeliveryId}
           notificationSoundSettings={{
+            request: apiRequest,
             soundId: notificationSoundId,
             onSoundChange: onNotificationSoundChange,
             onEnableSound: () => void enableNotificationSound(),

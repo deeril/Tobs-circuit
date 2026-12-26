@@ -123,8 +123,6 @@ export default function MapLibreFleetMap({
   const lastActiveRideFitKeyRef = useRef('');
   const requestCallbacksRef = useRef({ onReadyChange, onDriverSelect, onStopSelect });
   const [mapLoaded, setMapLoaded] = useState(false);
-  const [usingRoadRoutes, setUsingRoadRoutes] = useState(true);
-  const [routeSummaries, setRouteSummaries] = useState([]);
   const [mapError, setMapError] = useState('');
   const [followPreference, setFollowPreference] = useState(false);
   const followEnabled = followPreference;
@@ -541,8 +539,6 @@ export default function MapLibreFleetMap({
         && ACTIVE_DELIVERY_STATUSES.includes(stop.dispatchStatus)
       ).slice(0, MAX_ROUTES);
       const features = [];
-      const summaries = [];
-      let allRoadRoutes = true;
       try {
         for (const stop of sequencedStops) {
           if (stop.routeLegGeometry?.type !== 'LineString'
@@ -636,7 +632,6 @@ export default function MapLibreFleetMap({
             route,
             requestedAt: route.requestedAt
           });
-          allRoadRoutes = allRoadRoutes && route.mode === 'road';
           features.push({
             type: 'Feature',
             properties: {
@@ -649,16 +644,6 @@ export default function MapLibreFleetMap({
                 : stop.address || `${to.lat},${to.lng}`
             },
             geometry: route.geometry
-          });
-          summaries.push({
-            stopId: stop.id,
-            driverId,
-            status: stop.dispatchStatus,
-            distanceKm: route.distanceKm,
-            durationMinutes: route.durationMinutes,
-            mode: route.mode,
-            locationUpdatedAt: driver.locationUpdatedAt,
-            deviated: shouldRerouteForDeviation
           });
         }
 
@@ -717,7 +702,6 @@ export default function MapLibreFleetMap({
             route,
             requestedAt: route.requestedAt
           });
-          allRoadRoutes = allRoadRoutes && route.mode === 'road';
           features.push({
             type: 'Feature',
             properties: {
@@ -729,21 +713,9 @@ export default function MapLibreFleetMap({
             },
             geometry: route.geometry
           });
-          summaries.push({
-            stopId: stop.id,
-            driverId: stop.assignedDriverId,
-            status: stop.dispatchStatus,
-            distanceKm: route.distanceKm,
-            durationMinutes: route.durationMinutes,
-            mode: route.mode,
-            locationUpdatedAt: driver.locationUpdatedAt,
-            deviated: shouldRerouteForDeviation
-          });
         }
         if (controller.signal.aborted) return;
         map.getSource('delivery-routes')?.setData({ type: 'FeatureCollection', features });
-        setUsingRoadRoutes(allRoadRoutes);
-        setRouteSummaries(summaries);
       } finally {
         refreshing = false;
       }
@@ -803,113 +775,7 @@ export default function MapLibreFleetMap({
         >
           {isFollowing ? 'Following rider' : 'Follow rider'}
         </button>
-        <span
-          role="status"
-          className="rounded-lg border border-amber-300 bg-amber-50/95 px-2.5 py-1.5 text-[10px] font-bold text-amber-950 shadow"
-          title="No verified live traffic provider is configured for this service area."
-        >
-          Traffic unavailable
-        </span>
       </div>
-      {(() => {
-        const activeSequence = stops.filter(stop =>
-          stop.assignedDriverId
-          && Number.isInteger(stop.routeSequence)
-          && !['DELIVERED', 'COMPLETED', 'FAILED', 'CANCELLED'].includes(
-            String(stop.dispatchStatus || stop.status || '').toUpperCase()
-          )
-        ).sort((left, right) =>
-          (left.routeOrder ?? left.routeSequence) - (right.routeOrder ?? right.routeSequence)
-        );
-        const trackedStop = selectedStop
-          || activeSequence[0]
-          || stops.find(stop =>
-            stop.assignedDriverId && ACTIVE_DELIVERY_STATUSES.includes(stop.dispatchStatus)
-          );
-        if (!trackedStop) return null;
-        const summary = routeSummaries.find(route => route.stopId === trackedStop.id);
-        const rider = drivers.find(driver => driver.id === trackedStop.assignedDriverId);
-        const trackedStatus = String(trackedStop.dispatchStatus || trackedStop.status || '').toUpperCase();
-        const headingToPickup = [
-          'RIDER_ASSIGNED', 'RIDER_ACCEPTED', 'HEADING_TO_PICKUP', 'ARRIVED_AT_PICKUP'
-        ].includes(trackedStatus);
-        const navigationDestination = headingToPickup
-          ? trackedStop.pickupAddress
-            || (isValidMapLocation(trackedStop.pickupLat, trackedStop.pickupLng)
-              ? `${trackedStop.pickupLat},${trackedStop.pickupLng}`
-              : '')
-          : trackedStop.address
-            || (isValidMapLocation(trackedStop.lat, trackedStop.lng)
-              ? `${trackedStop.lat},${trackedStop.lng}`
-              : '');
-        const navigationOrigin = isValidMapLocation(currentLocation?.lat, currentLocation?.lng)
-          ? `${currentLocation.lat},${currentLocation.lng}`
-          : rider && isValidMapLocation(rider.lat, rider.lng)
-            ? `${rider.lat},${rider.lng}`
-            : trackedStop.pickupAddress || '';
-        const locationIsFresh = Boolean(rider?.isTracking && rider.locationUpdatedAt
-          && now - new Date(rider.locationUpdatedAt).getTime() < LOCATION_FRESHNESS_MS);
-        return (
-          <div className="absolute bottom-3 left-3 z-10 max-w-[min(22rem,calc(100%-1.5rem))] rounded-xl bg-white/95 px-3 py-2 text-[10px] font-semibold text-slate-800 shadow">
-            <p className="font-extrabold">
-              {selectedStop
-                ? `Stop ${selectedStop.routeSequence || selectedStop.routeOrder || ''}`.trim()
-                : 'Next destination'}
-            </p>
-            <p className="truncate">{trackedStop.address || 'Delivery address unavailable'}</p>
-            <p>Status: {String(trackedStop.dispatchStatus || trackedStop.status || 'Pending').replaceAll('_', ' ')}</p>
-            {summary && locationIsFresh ? (
-              <p>
-                ETA {summary.durationMinutes ?? '—'} min · {summary.distanceKm ?? '—'} km
-                {summary.status === 'RIDER_ASSIGNED' || summary.status === 'RIDER_ACCEPTED'
-                  || summary.status === 'HEADING_TO_PICKUP'
-                  ? ' to pickup'
-                  : ' to destination'}
-                {summary.mode !== 'road' ? ' · straight-line estimate' : ''}
-                {summary.deviated ? ' · route recalculated' : ''}
-              </p>
-            ) : (
-              <p>
-                {locationIsFresh ? 'Waiting for next road estimate' : `Last known location: ${rider?.locationUpdatedAt
-                  ? new Date(rider.locationUpdatedAt).toLocaleString()
-                  : 'unavailable'} · ETA updates when live tracking resumes.`}
-              </p>
-            )}
-            {activeSequence.length > 0 && (
-              <p className="mt-1 truncate font-bold">
-                Route: Start → {activeSequence.map(stop => `Stop ${stop.routeSequence}`).join(' → ')}
-              </p>
-            )}
-            {navigationDestination && (
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    window.open(
-                      googleMapsDirectionsUrl({
-                        origin: navigationOrigin,
-                        destination: navigationDestination
-                      }),
-                      '_blank',
-                      'noopener,noreferrer'
-                    );
-                  } catch (error) {
-                    console.error('Could not open delivery navigation in Google Maps:', error);
-                  }
-                }}
-                className="mt-2 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[10px] font-bold text-white"
-              >
-                Open in Google Maps
-              </button>
-            )}
-          </div>
-        );
-      })()}
-      {mapLoaded && !usingRoadRoutes && (
-        <p className="absolute bottom-3 right-3 z-10 rounded-lg bg-white/95 px-3 py-2 text-[10px] font-semibold text-slate-700 shadow">
-          Showing straight-line estimates where road routes are unavailable.
-        </p>
-      )}
     </div>
   );
 }

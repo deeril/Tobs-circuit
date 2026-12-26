@@ -112,6 +112,36 @@ export const migrations = [
     file: '20261222_01_configurable_pickup_radius.sql',
     tables: [],
     columns: [['dispatch_business_batch_preferences', 'pickup_radius_km']]
+  },
+  {
+    id: '20261225_01',
+    file: '20261225_01_passenger_trip_foundation.sql',
+    tables: ['passenger_trips', 'passenger_trip_events'],
+    columns: [
+      ['passenger_trips', 'ride_id'],
+      ['passenger_trips', 'passenger_id'],
+      ['passenger_trips', 'driver_id'],
+      ['passenger_trips', 'status'],
+      ['passenger_trips', 'pickup_lat'],
+      ['passenger_trips', 'destination_lng'],
+      ['passenger_trip_events', 'ride_id'],
+      ['passenger_trip_events', 'new_status']
+    ]
+  },
+  {
+    id: '20261225_02',
+    file: '20261225_02_passenger_ride_pricing.sql',
+    tables: ['passenger_ride_pricing_rules'],
+    columns: [
+      ['passenger_ride_pricing_rules', 'is_enabled'],
+      ['passenger_ride_pricing_rules', 'per_kilometre']
+    ]
+  },
+  {
+    id: '20261226_01',
+    file: '20261226_01_web_push_subscriptions.sql',
+    tables: ['web_push_subscriptions'],
+    columns: []
   }
 ];
 

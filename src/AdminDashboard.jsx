@@ -627,6 +627,8 @@ function ProfileSettingsPage({
 
       <NotificationSoundSettings
         idPrefix="admin"
+        request={notificationSoundSettings.request}
+        userId={currentUser.id}
         soundId={notificationSoundSettings.soundId}
         onSoundChange={notificationSoundSettings.onSoundChange}
         onEnableSound={notificationSoundSettings.onEnableSound}

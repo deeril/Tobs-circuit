@@ -1,7 +1,10 @@
 import { NOTIFICATION_SOUND_OPTIONS } from './notification-sounds.js';
+import BrowserNotificationSettings from './BrowserNotificationSettings.jsx';
 
 export default function NotificationSoundSettings({
   idPrefix,
+  request,
+  userId,
   soundId,
   onSoundChange,
   onEnableSound,
@@ -57,6 +60,7 @@ export default function NotificationSoundSettings({
       {audioError && (
         <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">{audioError}</p>
       )}
+      <BrowserNotificationSettings key={userId} request={request} userId={userId} />
     </section>
   );
 }

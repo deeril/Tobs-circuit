@@ -162,6 +162,60 @@ test('business pickup radius migration is registered and constrained to supporte
   assert.match(extractMigrationBody(sql, migration.id), /DEFAULT 7[\s\S]*IN \(3, 5, 7, 10\)/);
 });
 
+test('web push subscriptions migration is registered and transaction-wrapped', async () => {
+  const migration = migrations.find(item => item.id === '20261226_01');
+  assert.deepEqual(migration, {
+    id: '20261226_01',
+    file: '20261226_01_web_push_subscriptions.sql',
+    tables: ['web_push_subscriptions'],
+    columns: []
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  assert.match(extractMigrationBody(sql, migration.id), /CREATE TABLE web_push_subscriptions/);
+});
+
+test('passenger trips use a separate registered schema and retain status events', async () => {
+  const migration = migrations.find(item => item.id === '20261225_01');
+  assert.deepEqual(migration, {
+    id: '20261225_01',
+    file: '20261225_01_passenger_trip_foundation.sql',
+    tables: ['passenger_trips', 'passenger_trip_events'],
+    columns: [
+      ['passenger_trips', 'ride_id'],
+      ['passenger_trips', 'passenger_id'],
+      ['passenger_trips', 'driver_id'],
+      ['passenger_trips', 'status'],
+      ['passenger_trips', 'pickup_lat'],
+      ['passenger_trips', 'destination_lng'],
+      ['passenger_trip_events', 'ride_id'],
+      ['passenger_trip_events', 'new_status']
+    ]
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  const body = extractMigrationBody(sql, migration.id);
+  assert.match(body, /CREATE TABLE passenger_trips/);
+  assert.match(body, /CREATE TABLE passenger_trip_events/);
+  assert.match(body, /UNIQUE \(passenger_id, idempotency_key\)/);
+});
+
+test('passenger ride pricing is stored separately and disabled until explicitly enabled', async () => {
+  const migration = migrations.find(item => item.id === '20261225_02');
+  assert.deepEqual(migration, {
+    id: '20261225_02',
+    file: '20261225_02_passenger_ride_pricing.sql',
+    tables: ['passenger_ride_pricing_rules'],
+    columns: [
+      ['passenger_ride_pricing_rules', 'is_enabled'],
+      ['passenger_ride_pricing_rules', 'per_kilometre']
+    ]
+  });
+  const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
+  const body = extractMigrationBody(sql, migration.id);
+  assert.match(body, /CREATE TABLE passenger_ride_pricing_rules/);
+  assert.match(body, /is_enabled BOOLEAN NOT NULL DEFAULT FALSE/);
+  assert.doesNotMatch(body, /INSERT INTO passenger_ride_pricing_rules/);
+});
+
 test('multi-stop waypoint migration allows a route address with no package assigned directly to it', async () => {
   const migration = migrations.find(item => item.id === '20261127_02');
   const sql = await readFile(new URL(`../migrations/${migration.file}`, import.meta.url), 'utf8');
@@ -191,7 +245,9 @@ test('dispatch migration files have supported transaction wrappers', async () =>
     '20261127_04_delivery_verification_code_encryption.sql',
     '20261206_01_allow_multiple_active_rider_assignments.sql',
     '20261220_01_queue_full_rider_offers_and_expand_radius.sql',
-    '20261222_01_configurable_pickup_radius.sql'
+    '20261222_01_configurable_pickup_radius.sql',
+    '20261225_01_passenger_trip_foundation.sql',
+    '20261225_02_passenger_ride_pricing.sql'
   ]) {
     const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
     assert.ok(extractMigrationBody(sql, file).length > 0);
