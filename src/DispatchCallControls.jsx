@@ -54,6 +54,7 @@ export default function DispatchCallControls({
   const incomingCallRef = useRef(null);
   const iceServersRef = useRef([]);
   const pendingSignalsRef = useRef([]);
+  const socketHasConnectedRef = useRef(false);
   const callStartedAtRef = useRef(null);
   const swipeTrackRef = useRef(null);
   const swipeThumbRef = useRef(null);
@@ -269,6 +270,21 @@ export default function DispatchCallControls({
     return peer;
   }, [processSignal, sendSignal, stopRingingTone]);
 
+  const createAndSendOffer = useCallback(async (call, iceRestart = false) => {
+    const peer = await createPeer(call);
+    if (peer.connectionState === 'connected') {
+      setStatus('Connected');
+      return;
+    }
+    if (peer.signalingState === 'have-local-offer' && iceRestart) {
+      await peer.setLocalDescription({ type: 'rollback' });
+    }
+    if (peer.signalingState !== 'stable') return;
+    const offer = await peer.createOffer(iceRestart ? { iceRestart: true } : undefined);
+    await peer.setLocalDescription(offer);
+    await sendSignal(call.call_id, 'offer', peer.localDescription.toJSON());
+  }, [createPeer, sendSignal]);
+
   useEffect(() => {
     if (!contextKey || !conversationQuery) return undefined;
     let active = true;
@@ -277,6 +293,21 @@ export default function DispatchCallControls({
         const { calls: latestCalls = [] } = await requestRef.current(`/api/dispatch/calls?${conversationQuery}`);
         if (!active) return;
         setCalls(latestCalls);
+        const trackedCall = activeCallRef.current;
+        const refreshedActiveCall = trackedCall
+          ? latestCalls.find(call => call.call_id === trackedCall.call_id)
+          : null;
+        if (refreshedActiveCall && refreshedActiveCall.status !== trackedCall.status) {
+          setCurrentCall(refreshedActiveCall);
+          if (refreshedActiveCall.status === 'ACCEPTED'
+            && refreshedActiveCall.caller_id === currentUserId) {
+            setStatus('Connecting…');
+            createAndSendOffer(refreshedActiveCall).catch(callError => {
+              console.error('Could not reconnect the audio call:', callError);
+              setError(callError.message);
+            });
+          }
+        }
         const ringing = latestCalls.find(call =>
           call.status === 'RINGING' && call.recipient_id === currentUserId
         );
@@ -317,12 +348,7 @@ export default function DispatchCallControls({
       stopRingingTone();
       setCurrentCall(call);
       setStatus('Connecting…');
-      createPeer(call)
-        .then(async peer => {
-          const offer = await peer.createOffer();
-          await peer.setLocalDescription(offer);
-          await sendSignal(call.call_id, 'offer', peer.localDescription.toJSON());
-        })
+      createAndSendOffer(call)
         .catch(callError => {
           console.error('Could not start the audio connection:', callError);
           setError(callError.message);
@@ -370,8 +396,27 @@ export default function DispatchCallControls({
       refreshCalls();
     });
     socket.on('connect', () => {
+      const reconnecting = socketHasConnectedRef.current;
+      socketHasConnectedRef.current = true;
       setSocketConnected(true);
       setError('');
+      if (reconnecting) {
+        const call = activeCallRef.current;
+        const peer = peerRef.current;
+        if (peer?.connectionState === 'connected') {
+          setStatus('Connected');
+        } else if (call?.status === 'ACCEPTED' && call.caller_id === currentUserId) {
+          setStatus('Reconnecting call…');
+          createAndSendOffer(call, true).catch(callError => {
+            console.error('Could not restart the audio connection:', callError);
+            setError(callError.message);
+          });
+        } else {
+          setStatus(previous => (
+            previous === 'Reconnecting call service…' ? 'Connecting…' : previous
+          ));
+        }
+      }
       refreshCalls();
     });
     socket.on('disconnect', () => {
@@ -408,6 +453,7 @@ export default function DispatchCallControls({
     contextKey,
     conversationQuery,
     createPeer,
+    createAndSendOffer,
     currentUserId,
     deliveryId,
     processSignal,

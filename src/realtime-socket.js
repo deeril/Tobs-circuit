@@ -17,7 +17,8 @@ export function createRealtimeSocket() {
     reconnectionDelay: 500,
     reconnectionDelayMax: 5000,
     timeout: 10000,
-    transports: ['polling', 'websocket'],
+    transports: ['websocket', 'polling'],
+    tryAllTransports: true,
     upgrade: true
   });
 }
