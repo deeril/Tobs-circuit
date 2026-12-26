@@ -1427,15 +1427,21 @@ const [authError, setAuthError] = useState('');
   const lastRouteOriginGeocodeRef = useRef(0);
   const gpsPositionRef = useRef(null);
   const locationHeartbeatRef = useRef(null);
+  const locationRetryTimeoutRef = useRef(null);
+  const gpsSessionRef = useRef(0);
   const gpsResumeAttemptedForRef = useRef('');
   const toggleGpsBroadcastRef = useRef(null);
 
   useEffect(() => () => {
+    gpsSessionRef.current += 1;
     if (watchIdRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchIdRef.current);
     }
     if (locationHeartbeatRef.current !== null) {
       window.clearInterval(locationHeartbeatRef.current);
+    }
+    if (locationRetryTimeoutRef.current !== null) {
+      window.clearTimeout(locationRetryTimeoutRef.current);
     }
     if (routeOriginWatchIdRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(routeOriginWatchIdRef.current);
@@ -3827,6 +3833,7 @@ const [authError, setAuthError] = useState('');
   // --- LIVE GPS TRACKING SYSTEM ---
   const toggleGpsBroadcast = () => {
     if (isGpsActive) {
+      gpsSessionRef.current += 1;
       setRiderLiveLocationPreference(currentUser?.id, false);
       setGpsErrorMessage('');
       if (watchIdRef.current !== null) {
@@ -3836,6 +3843,10 @@ const [authError, setAuthError] = useState('');
       if (locationHeartbeatRef.current !== null) {
         window.clearInterval(locationHeartbeatRef.current);
         locationHeartbeatRef.current = null;
+      }
+      if (locationRetryTimeoutRef.current !== null) {
+        window.clearTimeout(locationRetryTimeoutRef.current);
+        locationRetryTimeoutRef.current = null;
       }
       setIsGpsActive(false);
       setGpsStatus('Not sharing');
@@ -3883,6 +3894,7 @@ const [authError, setAuthError] = useState('');
       }
 
       setIsGpsActive(true);
+      const gpsSession = ++gpsSessionRef.current;
       setRiderLiveLocationPreference(currentUser?.id, true);
       setGpsStatus('Waiting for GPS signal');
       setGpsErrorMessage('');
@@ -3919,7 +3931,14 @@ const [authError, setAuthError] = useState('');
         });
       };
       let usingLowAccuracyFallback = false;
+      let retryDelay = 5_000;
       const handlePosition = pos => {
+        if (gpsSessionRef.current !== gpsSession) return;
+        if (locationRetryTimeoutRef.current !== null) {
+          window.clearTimeout(locationRetryTimeoutRef.current);
+          locationRetryTimeoutRef.current = null;
+        }
+        retryDelay = 5_000;
         const { latitude, longitude, speed, heading } = pos.coords;
         const position = {
           lat: latitude,
@@ -3940,11 +3959,31 @@ const [authError, setAuthError] = useState('');
           }, 15_000);
         }
       };
+      const scheduleLowAccuracyRetry = () => {
+        if (locationRetryTimeoutRef.current !== null) {
+          window.clearTimeout(locationRetryTimeoutRef.current);
+        }
+        locationRetryTimeoutRef.current = window.setTimeout(() => {
+          locationRetryTimeoutRef.current = null;
+          if (gpsSessionRef.current !== gpsSession) return;
+          try {
+            startLocationWatch(false);
+          } catch (error) {
+            console.error('Could not restart rider location tracking:', error);
+            setGpsStatus('Location unavailable');
+            setGpsErrorMessage('Could not restart location tracking. Check your device location settings and try again.');
+            setRiderLiveLocationPreference(currentUser?.id, false);
+            setIsGpsActive(false);
+          }
+        }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 60_000);
+      };
       const startLocationWatch = enableHighAccuracy => {
         usingLowAccuracyFallback = !enableHighAccuracy;
         watchIdRef.current = navigator.geolocation.watchPosition(
           handlePosition,
           err => {
+            if (gpsSessionRef.current !== gpsSession) return;
             console.error('GPS tracking error:', err);
             const locationFailure = getGeolocationFailure(err);
             if (locationFailure.retryable && !usingLowAccuracyFallback) {
@@ -3965,6 +4004,7 @@ const [authError, setAuthError] = useState('');
                 startLocationWatch(false);
               } catch (fallbackError) {
                 console.error('Could not start lower-power location tracking:', fallbackError);
+                setRiderLiveLocationPreference(currentUser?.id, false);
                 setIsGpsActive(false);
                 setGpsStatus('Location unavailable');
                 setGpsErrorMessage('Could not start location tracking. Check your device location settings and try again.');
@@ -3980,6 +4020,10 @@ const [authError, setAuthError] = useState('');
             if (locationHeartbeatRef.current !== null) {
               window.clearInterval(locationHeartbeatRef.current);
               locationHeartbeatRef.current = null;
+            }
+            if (watchIdRef.current !== null) {
+              navigator.geolocation.clearWatch(watchIdRef.current);
+              watchIdRef.current = null;
             }
             setCurrentUser(prev => prev ? {
               ...prev,
@@ -3998,14 +4042,15 @@ const [authError, setAuthError] = useState('');
                 body: JSON.stringify({ isTracking: false })
               }).catch(error => console.error('Could not clear the driver live-location status:', error));
             }
-            if (locationFailure.retryable) return;
+            if (locationFailure.retryable) {
+              setGpsStatus(locationFailure.status);
+              setGpsErrorMessage(`${locationFailure.message} The app will keep retrying while this page stays open.`);
+              scheduleLowAccuracyRetry();
+              return;
+            }
 
             setRiderLiveLocationPreference(currentUser?.id, false);
             setIsGpsActive(false);
-            if (watchIdRef.current !== null) {
-              navigator.geolocation.clearWatch(watchIdRef.current);
-              watchIdRef.current = null;
-            }
           },
           {
             enableHighAccuracy,
@@ -4029,19 +4074,33 @@ const [authError, setAuthError] = useState('');
           return getInitialPosition(false);
         })
         .then(initialPosition => {
+          if (gpsSessionRef.current !== gpsSession) return;
           handlePosition(initialPosition);
           startLocationWatch(initialPosition.coords.accuracy > 100 ? false : true);
         })
         .catch(error => {
+          if (gpsSessionRef.current !== gpsSession) return;
           console.error('Could not start rider GPS tracking:', error);
           const locationFailure = getGeolocationFailure(error);
           setGpsStatus(locationFailure.status);
-          setGpsErrorMessage(locationFailure.message);
-          setRiderLiveLocationPreference(currentUser?.id, false);
-          setIsGpsActive(false);
           gpsPositionRef.current = null;
           setGpsPos(null);
           setGpsSpeed(0);
+          if (locationFailure.retryable) {
+            setGpsErrorMessage(`${locationFailure.message} The app will keep retrying while this page stays open.`);
+            try {
+              startLocationWatch(false);
+            } catch (watchError) {
+              console.error('Could not start rider location retries:', watchError);
+              setGpsErrorMessage('Could not start location tracking. Check your device location settings and try again.');
+              setRiderLiveLocationPreference(currentUser?.id, false);
+              setIsGpsActive(false);
+            }
+            return;
+          }
+          setGpsErrorMessage(locationFailure.message);
+          setRiderLiveLocationPreference(currentUser?.id, false);
+          setIsGpsActive(false);
         });
     }
 
