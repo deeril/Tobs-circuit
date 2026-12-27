@@ -73,7 +73,14 @@ const dataFile = path.join(dataDirectory, 'store.json');
 const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL;
 const usesDatabase = Boolean(process.env.VERCEL || databaseUrl || isProduction);
 const databasePool = usesDatabase && databaseUrl
-  ? new pg.Pool({ connectionString: databaseUrl, max: 1, idleTimeoutMillis: 10_000 })
+  ? new pg.Pool({
+    connectionString: databaseUrl,
+    max: 1,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
+    query_timeout: 10_000,
+    statement_timeout: 10_000
+  })
   : null;
 const webPushConfig = getWebPushConfig(process.env);
 if (webPushConfig.enabled) {
