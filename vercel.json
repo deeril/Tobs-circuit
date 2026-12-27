@@ -1,5 +1,5 @@
 {
-  "buildCommand": "node scripts/migrate-dispatch.js && npm run build",
+  "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
     "api/router.js": {
